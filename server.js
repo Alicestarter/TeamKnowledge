@@ -138,7 +138,7 @@ if (import.meta.main) {
   const { server, setupKey } = createApp({
     filename: 'data/team.db', demo, secure: process.env.SECURE_COOKIE === '1'
   })
-  const host = demo ? '127.0.0.1' : process.env.HOST || '127.0.0.1'
+  const host = demo ? '127.0.0.1' : process.env.HOST || '0.0.0.0'
   server.listen(Number(process.env.PORT || 18320), host, () => {
     console.log(`TeamKnowledge http://${host}:${server.address().port}/`)
     if (setupKey) console.log(`首次初始化密钥 ${setupKey}`)
