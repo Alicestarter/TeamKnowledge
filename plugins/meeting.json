@@ -1,0 +1,10 @@
+{
+  "id": "meeting",
+  "name": "会议记录",
+  "icon": "users",
+  "fields": [
+    { "key": "attendees", "label": "参会人" },
+    { "key": "notes", "label": "会议纪要", "multiline": true, "required": true },
+    { "key": "actions", "label": "决议与待办", "multiline": true }
+  ]
+}

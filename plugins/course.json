@@ -1,0 +1,10 @@
+{
+  "id": "course",
+  "name": "课程记录",
+  "icon": "book",
+  "fields": [
+    { "key": "speaker", "label": "授课人" },
+    { "key": "notes", "label": "课程笔记", "multiline": true, "required": true },
+    { "key": "practice", "label": "课后任务", "multiline": true }
+  ]
+}

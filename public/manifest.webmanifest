@@ -1,0 +1,9 @@
+{
+  "name": "TeamKnowledge 团队知识库",
+  "short_name": "TeamKnowledge",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#3468eb",
+  "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
