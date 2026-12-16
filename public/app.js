@@ -1,6 +1,10 @@
+import { escapeHtml as escape, markdownToPlainText, renderMarkdown } from './markdown.js'
+
 const select = selector => document.querySelector(selector)
 const app = select('#app')
 const modal = select('dialog')
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+const MAX_ATTACHMENTS = 20
 const paths = {
   home: 'M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z',
   star: 'm12 2 3.1 6.5 7 .9-5.1 5 1.3 7-6.3-3.3-6.3 3.3 1.3-7-5.1-5 7-.9z',
@@ -13,11 +17,16 @@ const paths = {
   menu: 'M3 5h18M3 12h18M3 19h18', list: 'M4 5h1m4 0h12M4 12h1m4 0h12M4 19h1m4 0h12',
   plugin: 'M9 8V5a3 3 0 1 1 6 0v3h5v5a3 3 0 1 1 0 6v2H4v-5a3 3 0 1 0 0-6V8z',
   sort: 'M7 3v18l-4-4M17 21V3l4 4', lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
-  pen: 'M4 16 17 3l4 4-13 13-5 1zM14 6l4 4'
+  pen: 'M4 16 17 3l4 4-13 13-5 1zM14 6l4 4',
+  paperclip: 'M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+  eye: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  upload: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12',
+  trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',
+  back: 'M19 12H5M12 19l-7-7 7-7',
+  external: 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3'
 }
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${Object.hasOwn(paths, name) ? paths[name] : paths.file}"/></svg>`
-const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-  .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;')
 const brand = '<div class="brand"><img src="/logo.svg" alt="">TeamKnowledge</div>'
 const roles = { editor: '编辑者', reader: '只读成员', admin: '管理员' }
 const access = { private: '仅自己可见', view: '团队可读', edit: '团队可协作编辑' }
@@ -29,6 +38,14 @@ const button = (action, symbol, label, className = '') =>
 const avatar = (name, id) => `<span class="avatar color${id % 4}">${escape([...name][0])}</span>`
 const pluginFor = id => state.plugins.find(item => item.id === id)
 const badge = plugin => `<span class="badge ${plugin?.icon === 'users' ? 'purple' : ''}">${icon(plugin?.icon)}${escape(plugin?.name || '插件未加载')}</span>`
+const isWide = (plugin, row) => Boolean(plugin?.attachments || plugin?.fields?.some(f => f.format === 'markdown') || row?.attachments?.length)
+const mdTools = [
+  ['h2', 'H2', '二级标题'], ['h3', 'H3', '三级标题'], ['bold', 'B', '加粗'], ['italic', 'I', '斜体'],
+  ['strike', 'S', '删除线'], ['code', '</>', '行内代码'], ['fence', '代码块', '插入代码块'],
+  ['ul', '列表', '无序列表'], ['task', '任务', '任务清单'], ['quote', '引用', '引用块'],
+  ['link', '链接', '插入链接'], ['table', '表格', '插入表格'], ['hr', '分割线', '分割线']
+]
+
 let state
 let scope = 'home'
 let filter = ''
@@ -36,6 +53,20 @@ let search = ''
 let sort = 'updated'
 let list = false
 let timer
+let editingRow = null
+let pendingFiles = []
+let removedAttachments = new Set()
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+function fileExt(name) {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? name.slice(dot + 1).toUpperCase().slice(0, 6) : 'FILE'
+}
 
 function notify(message) {
   clearTimeout(timer)
@@ -55,13 +86,34 @@ async function api(path, method = 'GET', body) {
   return result
 }
 
+async function uploadAttachment(recordId, file) {
+  const response = await fetch(`/api/records/${recordId}/attachments`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Filename': encodeURIComponent(file.name)
+    },
+    body: file
+  })
+  const result = await response.json()
+  if (!response.ok) {
+    if (response.status === 401 && state?.user) await refresh()
+    throw new Error(result.error)
+  }
+  return result
+}
+
 const credentials = `<label>成员名<input name="name" autocomplete="username" maxlength="32" required></label>
   <label>密码<input type="password" name="password" minlength="10" maxlength="128" placeholder="至少 10 个字符" required></label>`
 
 async function refresh() {
   state = await api('state')
   modal.close()
+  modal.classList.remove('wide')
   modal.replaceChildren()
+  editingRow = null
+  pendingFiles = []
+  removedAttachments = new Set()
   if (!state.user) {
     scope = 'home'
     filter = search = ''
@@ -81,7 +133,7 @@ async function refresh() {
     </nav><footer>${avatar(user.name, user.id)}<div>${escape(user.name)}<small>${roles[user.role]}</small></div>
     ${button('logout', 'logout', '退出登录')}</footer></aside><div class="shade" data-action="menu"></div>
     <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}
-    <label class="search">${icon('search')}<input type="search" value="${escape(search)}" placeholder="搜索知识、标签、作者…" aria-label="搜索知识"><kbd>Ctrl K</kbd></label></header>
+    <label class="search">${icon('search')}<input type="search" value="${escape(search)}" placeholder="搜索知识、标签、作者、附件…" aria-label="搜索知识"><kbd>Ctrl K</kbd></label></header>
     <section><div class="hero"><h1>${scopes[scope]}</h1>
     <p>${state.demo ? '临时演示空间 · ' : ''}${members.filter(member => member.role !== 'disabled').length} 位成员 · ${scoped().length} 条记录</p>
     ${user.role !== 'reader' && plugins.length ? `<button class="primary" data-action="new">${icon('plus')}新建记录</button>` : ''}</div>
@@ -97,16 +149,27 @@ function scoped() {
   return state.records.filter(row => scope === 'star' ? row.favorite : scope === 'file' ? row.owner === state.user.id : true)
 }
 
+function recordSummary(row) {
+  const plugin = pluginFor(row.plugin)
+  const notesField = plugin?.fields?.find(field => field.key === 'notes')
+  const rawNotes = notesField?.format === 'markdown' ? markdownToPlainText(row.fields.notes) : row.fields.notes
+  return row.fields.summary || rawNotes || Object.values(row.fields).find(Boolean)
+}
+
 function renderRecords() {
+  const query = search.trim().toLowerCase()
   const records = scoped().filter(row => (!filter || row.plugin === filter) &&
-    [row.title, row.author, ...row.tags, ...Object.values(row.fields)].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+    [row.title, row.author, ...row.tags, ...Object.values(row.fields), ...(row.attachments || []).map(item => item.name)]
+      .join(' ').toLowerCase().includes(query))
   if (sort === 'date') records.sort((left, right) => right.date.localeCompare(left.date))
   if (sort === 'title') records.sort((left, right) => left.title.localeCompare(right.title, 'zh-CN'))
   const container = select('#records')
   container.className = list ? 'list' : ''
   container.innerHTML = records.map(row => {
-    const summary = row.fields.notes || Object.values(row.fields).find(Boolean)
+    const summary = recordSummary(row)
+    const count = row.attachments?.length || 0
     return `<article data-id="${row.id}"><div class="top">${badge(pluginFor(row.plugin))}
+      ${count ? `<span class="attach-pill" title="${count} 个附件">${icon('paperclip')}${count}</span>` : ''}
       ${row.access === 'private' ? icon('lock') : ''}
       ${button('favorite', 'star', row.favorite ? '取消收藏' : '收藏', row.favorite ? 'gold' : '')}</div>
       <h3><button data-action="open">${escape(row.title)}</button></h3>
@@ -116,33 +179,229 @@ function renderRecords() {
   }).join('') || `<div class="empty">${icon('book')} ${search ? '没有匹配的记录，请更换关键词' : scope === 'star' ? '点击记录上的星标即可收藏' : '暂无记录'}</div>`
 }
 
-function show(title, content) {
-  modal.innerHTML = `<header><h2>${escape(title)}</h2>${button('close', 'close', '关闭')}</header>${content}`
+function show(title, content, { wide = false, leading = '' } = {}) {
+  modal.classList.toggle('wide', wide)
+  modal.innerHTML = `<header>${leading}<h2>${escape(title)}</h2>${button('close', 'close', '关闭')}</header>${content}`
   if (!modal.open) modal.showModal()
   modal.scrollTop = 0
+}
+
+function attachmentRowsHtml(row) {
+  const items = row.attachments || []
+  if (!items.length) return ''
+  return `<div class="att-block"><h4>附件（${items.length}）</h4><ul class="att-list">${items.map(item => `
+    <li class="att-item">
+      <span class="att-ext">${escape(fileExt(item.name))}</span>
+      <div class="att-meta"><strong>${escape(item.name)}</strong><small>${formatBytes(item.size)}</small></div>
+      <div class="att-ops">
+        ${item.preview ? `<button type="button" class="chip-btn" data-action="preview-att" data-record="${row.id}" data-att="${item.id}">${icon('eye')}预览</button>` : ''}
+        <a class="chip-btn" href="/api/attachments/${item.id}" download="${escape(item.name)}">${icon('download')}下载</a>
+      </div>
+    </li>`).join('')}</ul></div>`
 }
 
 function details(row) {
   const plugin = pluginFor(row.plugin)
   const fields = plugin?.fields || Object.keys(row.fields).map(key => ({ key, label: key }))
   show(row.title, `<section data-id="${row.id}">${badge(plugin)}<p>${escape(row.author)} · ${row.date} · ${access[row.access]}</p>
-    ${fields.map(field => row.fields[field.key] ? `<h4>${escape(field.label)}</h4><div class="notes">${escape(row.fields[field.key])}</div>` : '').join('')}
+    ${fields.map(field => {
+      const value = row.fields[field.key]
+      if (!value) return ''
+      const body = field.format === 'markdown'
+        ? `<div class="markdown">${renderMarkdown(value)}</div>`
+        : `<div class="notes">${escape(value)}</div>`
+      return `<h4>${escape(field.label)}</h4>${body}`
+    }).join('')}
+    ${attachmentRowsHtml(row)}
     <p>${row.tags.map(escape).join(' · ')}</p>
     <div class="actions">${row.editable && row.owner === state.user.id ? '<button class="danger" data-action="delete">删除</button>' : ''}
-    ${row.editable && plugin ? `<button class="primary" data-action="edit">${icon('pen')}编辑记录</button>` : ''}</div></section>`)
+    ${row.editable && plugin ? `<button class="primary" data-action="edit">${icon('pen')}编辑记录</button>` : ''}</div></section>`,
+    { wide: isWide(plugin, row) })
+}
+
+async function previewAttachment(row, att) {
+  const backBtn = `<button type="button" class="chip-btn" data-action="open" data-id="${row.id}">${icon('back')}返回</button>`
+  const previewUrl = `/api/attachments/${att.id}?preview=1`
+  const downloadUrl = `/api/attachments/${att.id}`
+  const bar = `<div class="preview-bar"><small>${escape(fileExt(att.name))} · ${formatBytes(att.size)}</small>
+    <div class="att-ops">
+      ${att.preview === 'pdf' || att.preview === 'image' ? `<a class="chip-btn" href="${previewUrl}" target="_blank" rel="noopener noreferrer">${icon('external')}新标签打开</a>` : ''}
+      <a class="chip-btn" href="${downloadUrl}" download="${escape(att.name)}">${icon('download')}下载原文件</a>
+    </div></div>`
+
+  if (att.preview === 'image') {
+    show(att.name, `<section class="preview-section">${bar}<div class="preview-stage"><img class="preview-image" src="${previewUrl}" alt="${escape(att.name)}"></div></section>`, { wide: true, leading: backBtn })
+    return
+  }
+  if (att.preview === 'pdf') {
+    show(att.name, `<section class="preview-section">${bar}<iframe class="preview-pdf" src="${previewUrl}" title="${escape(att.name)}"></iframe></section>`, { wide: true, leading: backBtn })
+    return
+  }
+  show(att.name, `<section class="preview-section">${bar}<div class="empty">正在加载预览…</div></section>`, { wide: true, leading: backBtn })
+  const response = await fetch(previewUrl)
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({ error: '预览加载失败' }))
+    throw new Error(err.error || '预览加载失败')
+  }
+  const content = await response.text()
+  const rendered = att.preview === 'markdown'
+    ? `<div class="markdown preview-doc">${renderMarkdown(content)}</div>`
+    : `<pre class="preview-text">${escape(content)}</pre>`
+  show(att.name, `<section class="preview-section">${bar}${rendered}</section>`, { wide: true, leading: backBtn })
 }
 
 function fieldsFor(plugin, row) {
   return plugin.fields.map(field => {
     const attrs = `name="field-${field.key}" ${field.required ? 'required' : ''}`
     const value = escape(row?.fields[field.key])
+    if (field.format === 'markdown') {
+      return `<div class="field-group"><span class="field-title">${escape(field.label)}${field.required ? ' *' : ''}</span>
+        <div class="md-editor" data-mode="edit" data-field="${field.key}">
+          <div class="md-bar">
+            <div class="md-tools">${mdTools.map(([cmd, label, tip]) =>
+              `<button type="button" data-action="md-tool" data-md="${cmd}" title="${tip}">${escape(label)}</button>`
+            ).join('')}</div>
+            <div class="md-modes">
+              <button type="button" data-action="md-mode" data-mode="edit" class="active">编辑</button>
+              <button type="button" data-action="md-mode" data-mode="preview">预览</button>
+              <button type="button" data-action="md-mode" data-mode="split">分屏</button>
+            </div>
+          </div>
+          <div class="md-body">
+            <textarea ${attrs} maxlength="30000" rows="10" placeholder="支持 Markdown 语法：# 标题、**加粗**、列表、任务清单、代码块、表格等…">${value}</textarea>
+            <div class="md-preview markdown"></div>
+          </div>
+        </div></div>`
+    }
     return `<label>${escape(field.label)}${field.required ? ' *' : ''}${field.multiline
       ? `<textarea ${attrs} maxlength="30000" rows="${field.required ? 5 : 2}">${value}</textarea>`
       : `<input ${attrs} value="${value}" maxlength="200">`}</label>`
   }).join('')
 }
 
+function attachmentEditorHtml(plugin) {
+  if (!plugin?.attachments) return ''
+  return `<div class="field-group" id="attachment-box">
+    <span class="field-title">附件</span>
+    <label class="dropzone" for="attachment-input">
+      <input type="file" id="attachment-input" multiple>
+      ${icon('upload')}
+      <div><strong>点击选择文件，或拖拽文件到此处</strong><small>支持图片、PDF、Markdown、文本、Office 与压缩包，单文件 ≤ 20 MB，最多 20 个</small></div>
+    </label>
+    <ul class="att-list" id="attachment-list"></ul>
+  </div>`
+}
+
+function renderAttachmentDrafts() {
+  const container = select('#attachment-list')
+  if (!container) return
+  const hasMd = Boolean(select('#record .md-editor textarea'))
+  const existing = (editingRow?.attachments || []).map(item => {
+    const removed = removedAttachments.has(item.id)
+    return `<li class="att-item ${removed ? 'is-removed' : ''}">
+      <span class="att-ext">${escape(fileExt(item.name))}</span>
+      <div class="att-meta"><strong>${escape(item.name)}</strong><small>${formatBytes(item.size)}${removed ? ' · 保存时删除' : ''}</small></div>
+      <div class="att-ops">
+        ${!removed && hasMd ? `<button type="button" class="chip-btn" data-action="att-insert" data-att="${item.id}">插入正文</button>` : ''}
+        ${removed
+          ? `<button type="button" class="chip-btn" data-action="att-undo-remove" data-att="${item.id}">撤销</button>`
+          : `<button type="button" class="chip-btn danger-chip" data-action="att-mark-remove" data-att="${item.id}">${icon('trash')}移除</button>`}
+      </div>
+    </li>`
+  })
+  const queued = pendingFiles.map((file, index) => `<li class="att-item is-pending">
+    <span class="att-ext">${escape(fileExt(file.name))}</span>
+    <div class="att-meta"><strong>${escape(file.name)}</strong><small>${formatBytes(file.size)} · 待上传</small></div>
+    <div class="att-ops">
+      <button type="button" class="chip-btn danger-chip" data-action="att-remove-pending" data-index="${index}">${icon('close')}取消</button>
+    </div>
+  </li>`)
+  container.innerHTML = [...existing, ...queued].join('')
+}
+
+function queueFiles(fileList) {
+  const existingCount = (editingRow?.attachments || []).filter(item => !removedAttachments.has(item.id)).length
+  for (const file of Array.from(fileList || [])) {
+    if (existingCount + pendingFiles.length >= MAX_ATTACHMENTS) {
+      notify(`每条记录最多上传 ${MAX_ATTACHMENTS} 个附件`)
+      break
+    }
+    if (file.size === 0) {
+      notify(`「${file.name}」为空文件，无法上传`)
+      continue
+    }
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      notify(`「${file.name}」超过 20 MB 限制`)
+      continue
+    }
+    pendingFiles.push(file)
+  }
+  renderAttachmentDrafts()
+}
+
+function syncPreview(editorEl) {
+  const textarea = editorEl?.querySelector('textarea')
+  const preview = editorEl?.querySelector('.md-preview')
+  if (!textarea || !preview) return
+  preview.innerHTML = textarea.value.trim()
+    ? renderMarkdown(textarea.value)
+    : '<p class="md-placeholder">暂无正文内容，可在左侧输入 Markdown…</p>'
+}
+
+function applyMarkdownTool(editorEl, cmd) {
+  const textarea = editorEl?.querySelector('textarea')
+  if (!textarea) return
+  if (editorEl.dataset.mode === 'preview') {
+    setMarkdownMode(editorEl, 'edit')
+  }
+  const start = textarea.selectionStart
+  const end = textarea.selectionEnd
+  const selected = textarea.value.slice(start, end)
+  const insert = (before, after = '', placeholder = '') => {
+    const content = selected || placeholder
+    const replacement = `${before}${content}${after}`
+    textarea.setRangeText(replacement, start, end, 'select')
+    textarea.selectionStart = start + before.length
+    textarea.selectionEnd = start + before.length + content.length
+  }
+  const linePrefix = (prefix, placeholder) => {
+    const text = selected || placeholder
+    const replacement = text.split('\n').map(line => `${prefix}${line}`).join('\n')
+    const lead = start > 0 && textarea.value[start - 1] !== '\n' ? '\n' : ''
+    textarea.setRangeText(`${lead}${replacement}`, start, end, 'end')
+  }
+  if (cmd === 'h2') linePrefix('## ', '二级标题')
+  if (cmd === 'h3') linePrefix('### ', '三级标题')
+  if (cmd === 'bold') insert('**', '**', '加粗文本')
+  if (cmd === 'italic') insert('*', '*', '斜体文本')
+  if (cmd === 'strike') insert('~~', '~~', '删除线文本')
+  if (cmd === 'code') insert('`', '`', 'code')
+  if (cmd === 'fence') insert('\n```\n', '\n```\n', '在此输入代码')
+  if (cmd === 'ul') linePrefix('- ', '列表项')
+  if (cmd === 'task') linePrefix('- [ ] ', '待办事项')
+  if (cmd === 'quote') linePrefix('> ', '引用内容')
+  if (cmd === 'link') insert('[', '](https://example.com)', '链接文字')
+  if (cmd === 'table') {
+    const snippet = '\n| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n| 内容1 | 内容2 | 内容3 |\n'
+    textarea.setRangeText(snippet, start, end, 'end')
+  }
+  if (cmd === 'hr') textarea.setRangeText('\n---\n', start, end, 'end')
+  textarea.focus()
+  syncPreview(editorEl)
+}
+
+function setMarkdownMode(editorEl, mode) {
+  editorEl.dataset.mode = mode
+  for (const btn of editorEl.querySelectorAll('.md-modes button')) {
+    btn.classList.toggle('active', btn.dataset.mode === mode)
+  }
+  if (mode !== 'edit') syncPreview(editorEl)
+}
+
 function editor(row) {
+  editingRow = row || null
+  pendingFiles = []
+  removedAttachments = new Set()
   const plugin = row ? pluginFor(row.plugin) : pluginFor(filter) || state.plugins[0]
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   show(row ? '编辑记录' : '新建记录', `<form id="record" data-id="${row?.id || ''}">
@@ -151,9 +410,12 @@ function editor(row) {
     <label>记录日期<input type="date" name="date" value="${row?.date || today}" required></label></div>
     <label>标题 *<input name="title" value="${escape(row?.title)}" maxlength="120" required></label>
     <div id="fields">${fieldsFor(plugin, row)}</div>
+    <div id="attachments-slot">${attachmentEditorHtml(plugin)}</div>
     <label>标签<input name="tags" placeholder="用逗号分隔，最多 8 个" value="${escape(row?.tags.join(', '))}"></label>
     <label>共享范围<select name="access" ${row && row.owner !== state.user.id ? 'disabled' : ''}>${options(access, row?.access || 'private')}</select></label>
-    <div class="actions"><button class="primary">保存记录</button></div></form>`)
+    <div class="actions"><button class="primary">保存记录</button></div></form>`,
+    { wide: isWide(plugin, row) })
+  renderAttachmentDrafts()
 }
 
 function members() {
@@ -168,16 +430,57 @@ function members() {
 
 async function act(target) {
   const action = target.dataset.action
-  const row = state.records?.find(item => item.id === Number(target.closest('[data-id]')?.dataset.id))
+  const rowId = Number(target.dataset.id || target.dataset.record || target.closest('[data-id]')?.dataset.id)
+  const row = state.records?.find(item => item.id === rowId)
   if (action === 'menu') return app.classList.toggle('expanded')
   app.classList.remove('expanded')
   if (action === 'close') return refresh()
   if (action === 'members') return members()
-  if (action === 'plugins') return show('插件中心', `<section>${state.plugins.map(plugin =>
-    `<div>${badge(plugin)}<p>${plugin.fields.map(field => escape(field.label)).join(' · ')}</p></div>`).join('') || '尚未加载插件'}</section>`)
+  if (action === 'plugins') return show('插件中心', `<section>${state.plugins.map(plugin => {
+    const caps = []
+    if (plugin.fields.some(field => field.format === 'markdown')) caps.push('Markdown')
+    if (plugin.attachments) caps.push('附件上传与预览')
+    return `<div class="plugin-card"><div class="plugin-head">${badge(plugin)}${caps.map(cap => `<span class="cap-tag">${cap}</span>`).join('')}</div>
+      <p>${plugin.fields.map(field => escape(field.label)).join(' · ')}</p></div>`
+  }).join('') || '尚未加载插件'}</section>`)
   if (action === 'new') return editor()
   if (action === 'open') return details(row)
   if (action === 'edit') return editor(row)
+  if (action === 'preview-att') {
+    const att = row?.attachments?.find(item => item.id === Number(target.dataset.att))
+    if (row && att) return await previewAttachment(row, att)
+    return
+  }
+  if (action === 'md-tool') return applyMarkdownTool(target.closest('.md-editor'), target.dataset.md)
+  if (action === 'md-mode') return setMarkdownMode(target.closest('.md-editor'), target.dataset.mode)
+  if (action === 'att-mark-remove') {
+    removedAttachments.add(Number(target.dataset.att))
+    return renderAttachmentDrafts()
+  }
+  if (action === 'att-undo-remove') {
+    removedAttachments.delete(Number(target.dataset.att))
+    return renderAttachmentDrafts()
+  }
+  if (action === 'att-remove-pending') {
+    pendingFiles.splice(Number(target.dataset.index), 1)
+    return renderAttachmentDrafts()
+  }
+  if (action === 'att-insert') {
+    const att = editingRow?.attachments?.find(item => item.id === Number(target.dataset.att))
+    const editorEl = select('#record .md-editor')
+    const textarea = editorEl?.querySelector('textarea')
+    if (!att || !textarea) return
+    const snippet = att.preview === 'image'
+      ? `![${att.name}](/api/attachments/${att.id}?preview=1)`
+      : `[${att.name}](/api/attachments/${att.id})`
+    const start = textarea.selectionStart ?? textarea.value.length
+    const end = textarea.selectionEnd ?? textarea.value.length
+    textarea.setRangeText(snippet, start, end, 'end')
+    textarea.focus()
+    syncPreview(editorEl)
+    notify(`已插入「${att.name}」`)
+    return
+  }
   if (action === 'delete') {
     if (!confirm(`确认删除「${row.title}」？此操作不可撤销。`)) return
     await api(`records/${row.id}`, 'DELETE', { version: row.version })
@@ -194,34 +497,64 @@ async function act(target) {
   await refresh()
 }
 
-async function submit(form) {
+async function submit(form, submitter) {
   const data = Object.fromEntries(new FormData(form))
   if (form.id === 'auth') await api(state.setup ? 'setup' : 'login', 'POST', data)
   if (form.id === 'member') await api('members', 'POST', data)
   if (form.id === 'record') {
     const row = state.records.find(item => item.id === Number(form.dataset.id))
     const plugin = pluginFor(form.elements.plugin.value)
-    await api(row ? `records/${row.id}` : 'records', row ? 'PUT' : 'POST', {
+    const saved = await api(row ? `records/${row.id}` : 'records', row ? 'PUT' : 'POST', {
       title: data.title, date: data.date, version: row?.version, access: form.elements.access.value,
       plugin: plugin.id, tags: data.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean),
       fields: Object.fromEntries(plugin.fields.map(field => [field.key, data[`field-${field.key}`]]))
     })
+    const recordId = saved.id
+    const errors = []
+    for (const attId of removedAttachments) {
+      try {
+        await api(`attachments/${attId}`, 'DELETE', {})
+      } catch (error) {
+        errors.push(`移除附件失败：${error.message}`)
+      }
+    }
+    for (const [index, file] of pendingFiles.entries()) {
+      if (submitter) submitter.textContent = `上传附件 (${index + 1}/${pendingFiles.length})…`
+      try {
+        await uploadAttachment(recordId, file)
+      } catch (error) {
+        errors.push(`${file.name}：${error.message}`)
+      }
+    }
     if (!row) {
       scope = 'home'
       search = filter = ''
     }
+    await refresh()
+    notify(errors.length ? `记录已保存，但部分附件失败：${errors[0]}` : '记录已保存')
+    return
   }
   await refresh()
   if (form.id === 'member') members()
-  if (form.id === 'record') notify('记录已保存')
 }
+
+document.addEventListener('invalid', event => {
+  const editorEl = event.target.closest?.('.md-editor')
+  if (editorEl && editorEl.dataset.mode === 'preview') setMarkdownMode(editorEl, 'edit')
+}, true)
 
 document.addEventListener('submit', async event => {
   event.preventDefault()
   const submitter = event.submitter
+  const originalLabel = submitter?.textContent
   if (submitter) submitter.disabled = true
-  try { await submit(event.target) } catch (error) { notify(error.message) }
-  finally { if (submitter) submitter.disabled = false }
+  try { await submit(event.target, submitter) } catch (error) { notify(error.message) }
+  finally {
+    if (submitter) {
+      submitter.disabled = false
+      if (originalLabel) submitter.textContent = originalLabel
+    }
+  }
 })
 document.addEventListener('click', event => {
   const target = event.target.closest('[data-action]')
@@ -232,6 +565,8 @@ document.addEventListener('input', event => {
     search = event.target.value
     renderRecords()
   }
+  const editorEl = event.target.closest?.('.md-editor')
+  if (editorEl && editorEl.dataset.mode !== 'edit') syncPreview(editorEl)
 })
 document.addEventListener('change', event => {
   const member = event.target.dataset.member
@@ -244,7 +579,36 @@ document.addEventListener('change', event => {
     sort = event.target.value
     renderRecords()
   }
-  if (event.target.name === 'plugin') select('#fields').innerHTML = fieldsFor(pluginFor(event.target.value))
+  if (event.target.name === 'plugin') {
+    const plugin = pluginFor(event.target.value)
+    pendingFiles = []
+    removedAttachments = new Set()
+    modal.classList.toggle('wide', isWide(plugin, null))
+    select('#fields').innerHTML = fieldsFor(plugin)
+    select('#attachments-slot').innerHTML = attachmentEditorHtml(plugin)
+    renderAttachmentDrafts()
+  }
+  if (event.target.id === 'attachment-input') {
+    queueFiles(event.target.files)
+    event.target.value = ''
+  }
+})
+document.addEventListener('dragover', event => {
+  const zone = event.target.closest?.('.dropzone')
+  if (!zone) return
+  event.preventDefault()
+  zone.classList.add('dragging')
+})
+document.addEventListener('dragleave', event => {
+  const zone = event.target.closest?.('.dropzone')
+  if (zone && !zone.contains(event.relatedTarget)) zone.classList.remove('dragging')
+})
+document.addEventListener('drop', event => {
+  const zone = event.target.closest?.('.dropzone')
+  if (!zone) return
+  event.preventDefault()
+  zone.classList.remove('dragging')
+  queueFiles(event.dataTransfer?.files)
 })
 document.addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'k' && !modal.open && state?.user) {

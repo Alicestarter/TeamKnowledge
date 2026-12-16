@@ -1,11 +1,70 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promisify } from 'node:util'
-import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join } from 'node:path'
 
 const derive = promisify(scrypt)
 export const token = () => randomBytes(32).toString('hex')
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+export const MAX_ATTACHMENTS_PER_RECORD = 20
+
+const ATTACHMENT_TYPES = new Map(Object.entries({
+  '.png': { mime: 'image/png', preview: 'image' },
+  '.jpg': { mime: 'image/jpeg', preview: 'image' },
+  '.jpeg': { mime: 'image/jpeg', preview: 'image' },
+  '.gif': { mime: 'image/gif', preview: 'image' },
+  '.webp': { mime: 'image/webp', preview: 'image' },
+  '.bmp': { mime: 'image/bmp', preview: 'image' },
+  '.pdf': { mime: 'application/pdf', preview: 'pdf' },
+  '.md': { mime: 'text/markdown', preview: 'markdown' },
+  '.markdown': { mime: 'text/markdown', preview: 'markdown' },
+  '.txt': { mime: 'text/plain', preview: 'text' },
+  '.csv': { mime: 'text/csv', preview: 'text' },
+  '.json': { mime: 'application/json', preview: 'text' },
+  '.yaml': { mime: 'text/plain', preview: 'text' },
+  '.yml': { mime: 'text/plain', preview: 'text' },
+  '.toml': { mime: 'text/plain', preview: 'text' },
+  '.ini': { mime: 'text/plain', preview: 'text' },
+  '.log': { mime: 'text/plain', preview: 'text' },
+  '.tex': { mime: 'text/plain', preview: 'text' },
+  '.sql': { mime: 'text/plain', preview: 'text' },
+  '.css': { mime: 'text/plain', preview: 'text' },
+  '.doc': { mime: 'application/msword', preview: null },
+  '.docx': { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', preview: null },
+  '.xls': { mime: 'application/vnd.ms-excel', preview: null },
+  '.xlsx': { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', preview: null },
+  '.ppt': { mime: 'application/vnd.ms-powerpoint', preview: null },
+  '.pptx': { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', preview: null },
+  '.odt': { mime: 'application/vnd.oasis.opendocument.text', preview: null },
+  '.ods': { mime: 'application/vnd.oasis.opendocument.spreadsheet', preview: null },
+  '.odp': { mime: 'application/vnd.oasis.opendocument.presentation', preview: null },
+  '.rtf': { mime: 'application/rtf', preview: null },
+  '.epub': { mime: 'application/epub+zip', preview: null },
+  '.zip': { mime: 'application/zip', preview: null },
+  '.tar': { mime: 'application/x-tar', preview: null },
+  '.gz': { mime: 'application/gzip', preview: null },
+  '.7z': { mime: 'application/x-7z-compressed', preview: null },
+  '.rar': { mime: 'application/vnd.rar', preview: null },
+  '.mp3': { mime: 'audio/mpeg', preview: null },
+  '.wav': { mime: 'audio/wav', preview: null },
+  '.m4a': { mime: 'audio/mp4', preview: null }
+}))
+
+export function attachmentSpec(filename) {
+  check(typeof filename === 'string', '文件名无效')
+  check(!/[\x00-\x1f\x7f]/.test(filename), '文件名包含非法字符')
+  const name = basename(filename.replaceAll('\\', '/')).trim()
+  check(name && name !== '.' && name !== '..' && name.length <= 120, '文件名无效或过长')
+  const ext = extname(name).toLowerCase()
+  const type = ATTACHMENT_TYPES.get(ext)
+  check(type, '不支持的文件类型，请上传常见文档、图片、PDF、文本或压缩包')
+  return { name, mime: type.mime, preview: type.preview }
+}
+
+function previewKind(filename) {
+  return ATTACHMENT_TYPES.get(extname(filename).toLowerCase())?.preview || null
+}
 
 export function check(condition, message = '输入格式有误', status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status })
@@ -24,6 +83,7 @@ export function loadPlugins(directory) {
     const plugin = JSON.parse(readFileSync(join(directory, file), 'utf8'))
     check(validKey(plugin.id) && !plugins.has(plugin.id), `插件 ID 无效或重复 ${file}`)
     text(plugin.name, 24)
+    check([undefined, true, false].includes(plugin.attachments), `插件附件配置无效 ${file}`)
     check(Array.isArray(plugin.fields) && plugin.fields.length && plugin.fields.length <= 20)
     const keys = new Set()
     for (const field of plugin.fields) {
@@ -31,14 +91,19 @@ export function loadPlugins(directory) {
       keys.add(field.key)
       text(field.label, 40)
       for (const flag of ['required', 'multiline']) check([undefined, true, false].includes(field[flag]))
+      check([undefined, 'text', 'markdown'].includes(field.format), `字段格式无效 ${file}`)
+      check(field.format !== 'markdown' || field.multiline === true, `Markdown 字段必须开启 multiline ${file}`)
     }
     plugins.set(plugin.id, plugin)
   }
   return plugins
 }
 
-export function openStore(filename) {
+export function openStore(filename, { uploadsDir } = {}) {
   const database = new DatabaseSync(filename)
+  const memory = filename === ':memory:'
+  const blobs = memory ? new Map() : null
+  const storageDir = memory ? null : (uploadsDir || join(dirname(filename), 'uploads'))
   database.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA busy_timeout=5000;
@@ -57,10 +122,43 @@ export function openStore(filename) {
       user INTEGER REFERENCES users, record INTEGER REFERENCES records ON DELETE CASCADE,
       PRIMARY KEY(user,record)
     );
+    CREATE TABLE IF NOT EXISTS attachments(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      record INTEGER NOT NULL REFERENCES records ON DELETE CASCADE,
+      owner INTEGER REFERENCES users,
+      name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL,
+      storage_key TEXT NOT NULL UNIQUE, created INTEGER NOT NULL
+    );
   `)
   const run = (sql, ...args) => database.prepare(sql).run(...args)
   const get = (sql, ...args) => database.prepare(sql).get(...args)
   const all = (sql, ...args) => database.prepare(sql).all(...args)
+
+  function writeBlob(key, buffer) {
+    if (memory) {
+      blobs.set(key, Buffer.from(buffer))
+      return
+    }
+    mkdirSync(storageDir, { recursive: true })
+    writeFileSync(join(storageDir, key), buffer)
+  }
+
+  function readBlob(key) {
+    if (memory) return blobs.get(key) || null
+    try {
+      return readFileSync(join(storageDir, key))
+    } catch {
+      return null
+    }
+  }
+
+  function deleteBlob(key) {
+    if (memory) {
+      blobs.delete(key)
+      return
+    }
+    rmSync(join(storageDir, key), { force: true })
+  }
 
   async function addUser({ name, password, role }, initial = false) {
     name = text(name, 32)
@@ -85,12 +183,26 @@ export function openStore(filename) {
   }
 
   function list(user) {
+    const byRecord = new Map()
+    for (const item of all(`SELECT attachments.id, attachments.record, attachments.name, attachments.mime,
+        attachments.size, attachments.created
+      FROM attachments JOIN records ON records.id=attachments.record
+      WHERE records.owner=? OR records.access!='private'
+      ORDER BY attachments.created ASC, attachments.id ASC`, user.id)) {
+      const items = byRecord.get(item.record) || []
+      items.push({
+        id: item.id, name: item.name, mime: item.mime, size: item.size,
+        created: item.created, preview: previewKind(item.name)
+      })
+      byRecord.set(item.record, items)
+    }
     return all(`SELECT records.*, users.name AS author, favorites.user IS NOT NULL AS favorite
       FROM records JOIN users ON users.id=records.owner
       LEFT JOIN favorites ON favorites.record=records.id AND favorites.user=?
       WHERE records.owner=? OR access!='private' ORDER BY updated DESC,records.id DESC`, user.id, user.id)
       .map(row => ({
         ...row, fields: JSON.parse(row.fields), tags: JSON.parse(row.tags),
+        attachments: byRecord.get(row.id) || [],
         editable: user.role !== 'reader' && (row.owner === user.id || row.access === 'edit')
       }))
   }
@@ -110,7 +222,9 @@ export function openStore(filename) {
         && current.access === body.access), '无权操作此记录', 403)
       check(current.version === body.version, '记录已更新，请重新打开后再操作', 409)
       if (method === 'DELETE') {
+        const keys = all('SELECT storage_key FROM attachments WHERE record=?', id).map(row => row.storage_key)
         run('DELETE FROM records WHERE id=?', id)
+        for (const key of keys) deleteBlob(key)
         return
       }
       check(current.plugin === body.plugin)
@@ -139,5 +253,63 @@ export function openStore(filename) {
     return run(`INSERT INTO records(title,date,tags,fields,access,updated,owner,plugin)
       VALUES(?,?,?,?,?,?,?,?)`, ...values, user.id, plugin.id).lastInsertRowid
   }
-  return { run, get, all, addUser, authenticate, list, change, close: () => database.close() }
+
+  function addAttachment(user, plugins, recordId, filename, buffer) {
+    const record = get('SELECT * FROM records WHERE id=?', recordId)
+    check(record && (record.owner === user.id || record.access !== 'private'), '记录不存在', 404)
+    check(user.role !== 'reader', '只读成员无法写入', 403)
+    check(record.owner === user.id || record.access === 'edit', '无权操作此记录', 403)
+    const plugin = plugins.get(record.plugin)
+    check(plugin && plugin.attachments === true, '当前记录类型不支持附件', 400)
+    const existing = get('SELECT COUNT(*) AS count FROM attachments WHERE record=?', recordId)
+    check(existing.count < MAX_ATTACHMENTS_PER_RECORD, `每条记录最多上传 ${MAX_ATTACHMENTS_PER_RECORD} 个附件`, 400)
+    const spec = attachmentSpec(filename)
+    check(Buffer.isBuffer(buffer) && buffer.length > 0, '文件内容不能为空', 400)
+    check(buffer.length <= MAX_ATTACHMENT_BYTES, '附件大小不能超过 20 MB', 413)
+    const storageKey = token()
+    const created = Date.now()
+    writeBlob(storageKey, buffer)
+    try {
+      const result = run(`INSERT INTO attachments(record,owner,name,mime,size,storage_key,created)
+        VALUES(?,?,?,?,?,?,?)`, recordId, user.id, spec.name, spec.mime, buffer.length, storageKey, created)
+      return {
+        id: Number(result.lastInsertRowid), name: spec.name, mime: spec.mime,
+        size: buffer.length, created, preview: spec.preview
+      }
+    } catch (error) {
+      deleteBlob(storageKey)
+      throw error
+    }
+  }
+
+  function getAttachment(user, attachmentId) {
+    const row = get(`SELECT attachments.*, records.owner AS record_owner, records.access AS record_access
+      FROM attachments JOIN records ON records.id=attachments.record
+      WHERE attachments.id=?`, attachmentId)
+    check(row && (row.record_owner === user.id || row.record_access !== 'private'), '附件不存在', 404)
+    const buffer = readBlob(row.storage_key)
+    check(buffer, '附件文件已丢失', 404)
+    return {
+      id: row.id, record: row.record, name: row.name, mime: row.mime,
+      size: row.size, preview: previewKind(row.name), buffer
+    }
+  }
+
+  function removeAttachment(user, attachmentId) {
+    const row = get(`SELECT attachments.*, records.owner AS record_owner, records.access AS record_access
+      FROM attachments JOIN records ON records.id=attachments.record
+      WHERE attachments.id=?`, attachmentId)
+    check(row && (row.record_owner === user.id || row.record_access !== 'private'), '附件不存在', 404)
+    check(user.role !== 'reader', '只读成员无法写入', 403)
+    check(row.record_owner === user.id || row.record_access === 'edit', '无权操作此记录', 403)
+    run('DELETE FROM attachments WHERE id=?', attachmentId)
+    deleteBlob(row.storage_key)
+    return { id: attachmentId, record: row.record }
+  }
+
+  return {
+    run, get, all, addUser, authenticate, list, change,
+    addAttachment, getAttachment, removeAttachment,
+    close: () => database.close()
+  }
 }
