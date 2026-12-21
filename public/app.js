@@ -83,6 +83,11 @@ let search = ''
 let sort = 'updated'
 let list = false
 let timer
+let notificationTimer
+let notificationPoll
+let unreadCount = 0
+let calendarMonth = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 7)
+let calendarDate = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 10)
 let editingRow = null
 let pendingFiles = []
 let removedAttachments = new Set()
@@ -104,6 +109,34 @@ function notify(message) {
   toast.textContent = message
   toast.showPopover()
   timer = setTimeout(() => { toast.hidePopover(); toast.textContent = '' }, 3500)
+}
+
+function updateNotificationBadge(value) {
+  unreadCount = Math.max(0, Number(value) || 0)
+  const badge = select('.notification-badge')
+  if (!badge) return
+  badge.textContent = unreadCount > 99 ? '99+' : unreadCount
+  badge.hidden = unreadCount === 0
+}
+
+function showNotificationAlert(item) {
+  const alert = select('#notification-alert')
+  if (!alert || !item) return
+  clearTimeout(notificationTimer)
+  alert.innerHTML = `<strong>${escape(item.title)}</strong><p>${escape(item.body || '有一条新的站内通知')}</p><button type="button" data-action="notifications">查看通知</button>`
+  alert.showPopover()
+  notificationTimer = setTimeout(() => { alert.hidePopover(); alert.replaceChildren() }, 7000)
+}
+
+async function pollNotifications() {
+  clearTimeout(notificationPoll)
+  if (!state?.user) return
+  try {
+    const result = await api('notifications?unread=1')
+    if (result.unread > unreadCount && result.notifications[0]) showNotificationAlert(result.notifications[0])
+    updateNotificationBadge(result.unread)
+  } catch { /* 页面请求失败时保留当前界面，下一轮继续检查 */ }
+  notificationPoll = setTimeout(pollNotifications, 15000)
 }
 
 async function api(path, method = 'GET', body) {
@@ -138,6 +171,7 @@ const credentials = `<label>成员名<input name="name" autocomplete="username" 
 
 async function refresh() {
   state = await api('state')
+  clearTimeout(notificationPoll)
   modal.close()
   modal.classList.remove('wide')
   modal.replaceChildren()
@@ -154,6 +188,7 @@ async function refresh() {
       ${state.demo ? '<button type="button" data-action="demo">进入临时演示空间</button>' : ''}</form></main>`
     return
   }
+  unreadCount = state.unread || 0
   const { user, members, plugins } = state
   app.innerHTML = `<aside>${brand}<nav>
     ${Object.entries(scopes).map(([key, label]) => `<button data-action="${key}" class="${key === scope ? 'active' : ''}">${icon(key)}${label}</button>`).join('')}
@@ -163,7 +198,7 @@ async function refresh() {
     <button data-action="plugins">${icon('plugin')}插件中心</button>
     </nav><footer>${avatar(user.name, user.id)}<div>${escape(user.name)}<small>${roles[user.role]}</small></div>
     ${button('logout', 'logout', '退出登录')}</footer></aside><div class="shade" data-action="menu"></div>
-    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}${button('notifications', 'bell', '通知')}
+    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}<button type="button" data-action="notifications" class="notification-button" aria-label="通知" title="通知">${icon('bell')}<span class="notification-badge" ${unreadCount ? '' : 'hidden'}>${unreadCount > 99 ? '99+' : unreadCount}</span></button>
     <label class="search">${icon('search')}<input type="search" value="${escape(search)}" placeholder="搜索知识、标签、作者、附件…" aria-label="搜索知识"><kbd>Ctrl K</kbd></label></header>
     <section><div class="hero"><h1>${scopes[scope]}</h1>
     <p>${state.demo ? '临时演示空间 · ' : ''}${members.filter(member => member.role !== 'disabled').length} 位成员 · ${scoped().length} 条记录</p>
@@ -174,6 +209,7 @@ async function refresh() {
     <div class="views">${button('grid', 'home', '卡片视图', list ? '' : 'active')}${button('list', 'list', '列表视图', list ? 'active' : '')}</div></div>
     <div id="records"></div></section></main>`
   renderRecords()
+  notificationPoll = setTimeout(pollNotifications, 15000)
 }
 
 function reminderLabel(row) {
@@ -181,24 +217,93 @@ function reminderLabel(row) {
   return `${recurrence} · ${row.local_at.replace('T', ' ')}（${row.timezone}）`
 }
 
+function calendarDateText(date) {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: 'long', day: 'numeric', weekday: 'short'
+  })
+}
+
+function calendarMonthText(month) {
+  return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long'
+  })
+}
+
+function dateOffset(date, days) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10)
+}
+
+function reminderEndsOn(row) {
+  return row.ends_at ? new Date(row.ends_at).toLocaleString('sv-SE', { timeZone: row.timezone })
+    .replace(' ', 'T').slice(0, 10) : null
+}
+
+function occursOn(row, date) {
+  const starts = row.local_at.slice(0, 10)
+  if (date < starts || row.status === 'cancelled') return false
+  const ends = reminderEndsOn(row)
+  if (ends && date > ends) return false
+  if (row.recurrence === 'once') return date === starts
+  if (row.recurrence === 'daily') return true
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
+  return row.weekdays.includes(weekday)
+}
+
+function reminderTimeSort(left, right) {
+  const statusRank = { active: 0, completed: 1, cancelled: 2 }
+  return (statusRank[left.status] - statusRank[right.status]) ||
+    (left.next_at - right.next_at) || left.local_at.localeCompare(right.local_at) || (left.id - right.id)
+}
+
+function dayReminderSort(left, right) {
+  return left.local_at.slice(11).localeCompare(right.local_at.slice(11)) || (left.id - right.id)
+}
+
+function reminderCalendar(rows) {
+  const first = new Date(`${calendarMonth}-01T00:00:00Z`)
+  const offset = first.getUTCDay()
+  const today = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 10)
+  const cells = Array.from({ length: 42 }, (_, index) => {
+    const date = dateOffset(`${calendarMonth}-01`, index - offset)
+    const inMonth = date.slice(0, 7) === calendarMonth
+    const events = rows.filter(row => occursOn(row, date)).sort(dayReminderSort)
+    return `<button type="button" data-action="calendar-day" data-date="${date}" class="calendar-day ${inMonth ? '' : 'outside'} ${date === calendarDate ? 'selected' : ''} ${date === today ? 'today' : ''}"><b>${Number(date.slice(8))}</b>${events.slice(0, 2).map(row => `<span class="calendar-event-chip" title="${escape(row.title)}">${escape(row.title)}</span>`).join('')}${events.length > 2 ? `<small class="calendar-more">+${events.length - 2} 个提醒</small>` : ''}</button>`
+  }).join('')
+  const selected = rows.filter(row => occursOn(row, calendarDate)).sort(dayReminderSort)
+  const selectedRows = selected.map(row => `<div class="calendar-event" data-reminder="${row.id}"><span class="event-dot"></span><div><strong>${escape(row.title)}</strong><small>${row.local_at.slice(11)} · ${{ once: '一次性', daily: '每天', weekly: '每周' }[row.recurrence]}</small></div>${row.status === 'active' ? button('edit-reminder', 'pen', '编辑提醒') : ''}</div>`).join('')
+  return `<div class="calendar-layout"><div class="calendar-card"><div class="calendar-head"><button type="button" data-action="calendar-prev" aria-label="上个月">‹</button><strong>${calendarMonthText(calendarMonth)}</strong><button type="button" data-action="calendar-next" aria-label="下个月">›</button><button type="button" data-action="calendar-today" class="calendar-today">今天</button></div><div class="calendar-weekdays">${['日', '一', '二', '三', '四', '五', '六'].map(day => `<span>周${day}</span>`).join('')}</div><div class="calendar-grid">${cells}</div></div><div class="calendar-detail"><small>选中日期</small><h3>${calendarDateText(calendarDate)}</h3>${selectedRows || '<p class="calendar-empty">这一天还没有提醒</p>'}${state.user.role !== 'reader' ? `<button type="button" data-action="new-reminder" data-date="${calendarDate}" class="primary calendar-add">${icon('plus')}在这天添加提醒</button>` : ''}</div></div>`
+}
+
 async function reminders() {
   const result = await api('reminders')
-  show('事件提醒', `<section><div class="actions">${state.user.role !== 'reader' ? `<button class="primary" data-action="new-reminder">${icon('plus')}新建提醒</button>` : ''}</div>
-    ${result.reminders.map(row => `<div class="reminder-row" data-reminder="${row.id}"><div><strong>${escape(row.title)}</strong><small>${reminderLabel(row)}${row.record_title ? ` · ${escape(row.record_title)}` : ''}</small>${row.note ? `<p>${escape(row.note)}</p>` : ''}</div>
+  const ordered = [...result.reminders].sort(reminderTimeSort)
+  show('事件提醒', `<section><div class="reminder-toolbar"><div><h3>事件提醒</h3><p>像使用手机日历一样安排一次或重复提醒</p></div><div class="actions">${state.user.role !== 'reader' ? `<button class="primary" data-action="new-reminder">${icon('plus')}新建提醒</button>` : ''}</div></div>
+    ${reminderCalendar(ordered)}
+    <div class="reminder-list-head"><h3>全部提醒</h3><span>${ordered.length} 个</span></div>
+    ${ordered.map(row => `<div class="reminder-row" data-reminder="${row.id}"><div><strong>${escape(row.title)}</strong><small>${reminderLabel(row)}${row.record_title ? ` · ${escape(row.record_title)}` : ''}</small>${row.note ? `<p>${escape(row.note)}</p>` : ''}</div>
       <span class="reminder-status">${row.status === 'active' ? '进行中' : row.status === 'completed' ? '已完成' : '已取消'}</span>
       ${row.status === 'active' ? `${button('edit-reminder', 'pen', '编辑提醒')}${button('cancel-reminder', 'close', '取消提醒')}` : ''}</div>`).join('') || '<p>暂无提醒</p>'}</section>`)
 }
 
-function reminderEditor(row) {
+function shiftCalendar(amount) {
+  const date = new Date(`${calendarMonth}-01T00:00:00Z`)
+  date.setUTCMonth(date.getUTCMonth() + amount)
+  calendarMonth = date.toISOString().slice(0, 7)
+  if (calendarDate.slice(0, 7) !== calendarMonth) calendarDate = `${calendarMonth}-01`
+}
+
+function reminderEditor(row, selectedDate = calendarDate) {
   const timezone = row?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
   const selected = new Set(row?.weekdays || [])
   const records = state.records.filter(item => item.owner === state.user.id || item.access !== 'private')
   const endsAt = row?.ends_at
     ? new Date(row.ends_at).toLocaleString('sv-SE', { timeZone }).replace(' ', 'T').slice(0, 16) : ''
+  const defaultAt = new Date(Date.now() + 10 * 60000).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).replace(' ', 'T').slice(0, 16)
+  const at = row?.local_at || (selectedDate === calendarDate && selectedDate === new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 10) ? defaultAt : `${selectedDate}T09:00`)
   show(row ? '编辑提醒' : '新建提醒', `<form id="reminder" data-id="${row?.id || ''}">
     <label>标题 *<input name="title" maxlength="120" value="${escape(row?.title)}" required></label>
     <label>说明<textarea name="note" maxlength="2000" rows="3">${escape(row?.note)}</textarea></label>
-    <div class="pair"><label>提醒时间 *<input type="datetime-local" name="at" value="${escape(row?.local_at)}" required></label>
+    <div class="pair"><label>提醒时间 *<input type="datetime-local" name="at" value="${escape(at)}" required></label>
       <label>时区<input name="timezone" value="${escape(timezone)}" maxlength="64" required></label></div>
     <label>重复<select name="recurrence">${options({ once: '一次性', daily: '每天', weekly: '每周' }, row?.recurrence || 'once')}</select></label>
     <fieldset class="weekdays" ${row?.recurrence !== 'weekly' ? 'disabled' : ''}><legend>每周重复的星期</legend>${['日', '一', '二', '三', '四', '五', '六'].map((day, index) => `<label><input type="checkbox" name="weekdays" value="${index}" ${selected.has(index) ? 'checked' : ''} ${row?.recurrence !== 'weekly' ? 'disabled' : ''}>周${day}</label>`).join('')}</fieldset>
@@ -209,6 +314,7 @@ function reminderEditor(row) {
 
 async function notifications() {
   const result = await api('notifications')
+  updateNotificationBadge(result.unread)
   show('通知', `<section><div class="actions">${result.unread ? '<button data-action="read-all-notifications">全部标为已读</button>' : '<small>没有未读通知</small>'}</div>
     ${result.notifications.map(item => `<div class="notification-row ${item.unread ? 'unread' : ''}" data-notification="${item.id}"><div><strong>${escape(item.title)}</strong><p>${escape(item.body)}</p><small>${new Date(item.created).toLocaleString()}</small></div>${item.unread ? button('mark-notification', 'bell', '标为已读') : ''}</div>`).join('') || '<p>暂无通知</p>'}</section>`)
 }
@@ -252,7 +358,7 @@ function renderRecords() {
 }
 
 function show(title, content, { wide = false, leading = '' } = {}) {
-  modal.classList.toggle('wide', wide)
+  modal.classList.toggle('wide', wide || title === '事件提醒')
   modal.innerHTML = `<header>${leading}<h2>${escape(title)}</h2>${button('close', 'close', '关闭')}</header>${content}`
   if (!modal.open) modal.showModal()
   modal.scrollTop = 0
@@ -534,7 +640,25 @@ async function act(target) {
   app.classList.remove('expanded')
   if (action === 'close') return refresh()
   if (action === 'reminders') return reminders()
-  if (action === 'new-reminder') return reminderEditor()
+  if (action === 'new-reminder') return reminderEditor(undefined, target.dataset.date || calendarDate)
+  if (action === 'calendar-day') {
+    calendarDate = target.dataset.date
+    calendarMonth = calendarDate.slice(0, 7)
+    return reminders()
+  }
+  if (action === 'calendar-prev') {
+    shiftCalendar(-1)
+    return reminders()
+  }
+  if (action === 'calendar-next') {
+    shiftCalendar(1)
+    return reminders()
+  }
+  if (action === 'calendar-today') {
+    calendarDate = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 10)
+    calendarMonth = calendarDate.slice(0, 7)
+    return reminders()
+  }
   if (action === 'notifications') return notifications()
   if (action === 'read-all-notifications') {
     await api('notifications/read-all', 'POST', {})

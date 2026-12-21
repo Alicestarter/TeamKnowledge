@@ -134,7 +134,7 @@ export function createApp({ filename = ':memory:', demo = false, secure = false,
       if (!user) return { setup: empty(), demo }
       return { user, demo, plugins: [...plugins.values()], records: store.list(user),
         members: store.all('SELECT id,name,role FROM users ORDER BY id'),
-        logicPlugins: [reminderService.state()] }
+        logicPlugins: [reminderService.state()], unread: store.listNotifications(user, true).length }
     }
     if (action === 'POST /api/logout') {
       store.run('DELETE FROM sessions WHERE token=?', session)
