@@ -1,4 +1,5 @@
 const select = selector => document.querySelector(selector)
+const selectAll = selector => [...document.querySelectorAll(selector)]
 const app = select('#app')
 const modal = select('dialog')
 const paths = {
@@ -13,7 +14,7 @@ const paths = {
   menu: 'M3 5h18M3 12h18M3 19h18', list: 'M4 5h1m4 0h12M4 12h1m4 0h12M4 19h1m4 0h12',
   plugin: 'M9 8V5a3 3 0 1 1 6 0v3h5v5a3 3 0 1 1 0 6v2H4v-5a3 3 0 1 0 0-6V8z',
   sort: 'M7 3v18l-4-4M17 21V3l4 4', lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
-  pen: 'M4 16 17 3l4 4-13 13-5 1zM14 6l4 4'
+  pen: 'M4 16 17 3l4 4-13 13-5 1zM14 6l4 4', bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-4 13a2 2 0 0 0 2-2'
 }
 const icon = name => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${Object.hasOwn(paths, name) ? paths[name] : paths.file}"/></svg>`
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -76,11 +77,12 @@ async function refresh() {
   app.innerHTML = `<aside>${brand}<nav>
     ${Object.entries(scopes).map(([key, label]) => `<button data-action="${key}" class="${key === scope ? 'active' : ''}">${icon(key)}${label}</button>`).join('')}
     <small>工作空间</small>
+    <button data-action="reminders">${icon('bell')}事件提醒</button>
     <button data-action="members">${icon('users')}团队成员</button>
     <button data-action="plugins">${icon('plugin')}插件中心</button>
     </nav><footer>${avatar(user.name, user.id)}<div>${escape(user.name)}<small>${roles[user.role]}</small></div>
     ${button('logout', 'logout', '退出登录')}</footer></aside><div class="shade" data-action="menu"></div>
-    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}
+    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}${button('notifications', 'bell', '通知')}
     <label class="search">${icon('search')}<input type="search" value="${escape(search)}" placeholder="搜索知识、标签、作者…" aria-label="搜索知识"><kbd>Ctrl K</kbd></label></header>
     <section><div class="hero"><h1>${scopes[scope]}</h1>
     <p>${state.demo ? '临时演示空间 · ' : ''}${members.filter(member => member.role !== 'disabled').length} 位成员 · ${scoped().length} 条记录</p>
@@ -91,6 +93,43 @@ async function refresh() {
     <div class="views">${button('grid', 'home', '卡片视图', list ? '' : 'active')}${button('list', 'list', '列表视图', list ? 'active' : '')}</div></div>
     <div id="records"></div></section></main>`
   renderRecords()
+}
+
+function reminderLabel(row) {
+  const recurrence = { once: '一次性', daily: '每天', weekly: '每周' }[row.recurrence]
+  return `${recurrence} · ${row.local_at.replace('T', ' ')}（${row.timezone}）`
+}
+
+async function reminders() {
+  const result = await api('reminders')
+  show('事件提醒', `<section><div class="actions">${state.user.role !== 'reader' ? `<button class="primary" data-action="new-reminder">${icon('plus')}新建提醒</button>` : ''}</div>
+    ${result.reminders.map(row => `<div class="reminder-row" data-reminder="${row.id}"><div><strong>${escape(row.title)}</strong><small>${reminderLabel(row)}${row.record_title ? ` · ${escape(row.record_title)}` : ''}</small>${row.note ? `<p>${escape(row.note)}</p>` : ''}</div>
+      <span class="reminder-status">${row.status === 'active' ? '进行中' : row.status === 'completed' ? '已完成' : '已取消'}</span>
+      ${row.status === 'active' ? `${button('edit-reminder', 'pen', '编辑提醒')}${button('cancel-reminder', 'close', '取消提醒')}` : ''}</div>`).join('') || '<p>暂无提醒</p>'}</section>`)
+}
+
+function reminderEditor(row) {
+  const timezone = row?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+  const selected = new Set(row?.weekdays || [])
+  const records = state.records.filter(item => item.owner === state.user.id || item.access !== 'private')
+  const endsAt = row?.ends_at
+    ? new Date(row.ends_at).toLocaleString('sv-SE', { timeZone }).replace(' ', 'T').slice(0, 16) : ''
+  show(row ? '编辑提醒' : '新建提醒', `<form id="reminder" data-id="${row?.id || ''}">
+    <label>标题 *<input name="title" maxlength="120" value="${escape(row?.title)}" required></label>
+    <label>说明<textarea name="note" maxlength="2000" rows="3">${escape(row?.note)}</textarea></label>
+    <div class="pair"><label>提醒时间 *<input type="datetime-local" name="at" value="${escape(row?.local_at)}" required></label>
+      <label>时区<input name="timezone" value="${escape(timezone)}" maxlength="64" required></label></div>
+    <label>重复<select name="recurrence">${options({ once: '一次性', daily: '每天', weekly: '每周' }, row?.recurrence || 'once')}</select></label>
+    <fieldset class="weekdays" ${row?.recurrence !== 'weekly' ? 'disabled' : ''}><legend>每周重复的星期</legend>${['日', '一', '二', '三', '四', '五', '六'].map((day, index) => `<label><input type="checkbox" name="weekdays" value="${index}" ${selected.has(index) ? 'checked' : ''} ${row?.recurrence !== 'weekly' ? 'disabled' : ''}>周${day}</label>`).join('')}</fieldset>
+    <label>重复结束时间（可选）<input type="datetime-local" name="endsAt" value="${escape(endsAt)}"></label>
+    <label>关联条目（可选）<select name="record"><option value="">不关联</option>${records.map(item => `<option value="${item.id}" ${item.id === row?.record ? 'selected' : ''}>${escape(item.title)}</option>`).join('')}</select></label>
+    <div class="actions"><button class="primary">保存提醒</button></div></form>`)
+}
+
+async function notifications() {
+  const result = await api('notifications')
+  show('通知', `<section><div class="actions">${result.unread ? '<button data-action="read-all-notifications">全部标为已读</button>' : '<small>没有未读通知</small>'}</div>
+    ${result.notifications.map(item => `<div class="notification-row ${item.unread ? 'unread' : ''}" data-notification="${item.id}"><div><strong>${escape(item.title)}</strong><p>${escape(item.body)}</p><small>${new Date(item.created).toLocaleString()}</small></div>${item.unread ? button('mark-notification', 'bell', '标为已读') : ''}</div>`).join('') || '<p>暂无通知</p>'}</section>`)
 }
 
 function scoped() {
@@ -172,9 +211,30 @@ async function act(target) {
   if (action === 'menu') return app.classList.toggle('expanded')
   app.classList.remove('expanded')
   if (action === 'close') return refresh()
+  if (action === 'reminders') return reminders()
+  if (action === 'new-reminder') return reminderEditor()
+  if (action === 'notifications') return notifications()
+  if (action === 'read-all-notifications') {
+    await api('notifications/read-all', 'POST', {})
+    return notifications()
+  }
+  if (action === 'mark-notification') {
+    await api(`notifications/${target.closest('[data-notification]').dataset.notification}/read`, 'PUT', {})
+    return notifications()
+  }
+  if (action === 'edit-reminder' || action === 'cancel-reminder') {
+    const remindersState = await api('reminders')
+    const reminder = remindersState.reminders.find(item => item.id === Number(target.closest('[data-reminder]').dataset.reminder))
+    if (!reminder) throw new Error('提醒不存在')
+    if (action === 'edit-reminder') return reminderEditor(reminder)
+    if (!confirm(`确认取消「${reminder.title}」？`)) return
+    await api(`reminders/${reminder.id}`, 'DELETE', { version: reminder.version })
+    return reminders()
+  }
   if (action === 'members') return members()
   if (action === 'plugins') return show('插件中心', `<section>${state.plugins.map(plugin =>
-    `<div>${badge(plugin)}<p>${plugin.fields.map(field => escape(field.label)).join(' · ')}</p></div>`).join('') || '尚未加载插件'}</section>`)
+    `<div>${badge(plugin)}<p>${plugin.fields.map(field => escape(field.label)).join(' · ')}</p></div>`).join('')}
+    ${(state.logicPlugins || []).map(plugin => `<div class="logic-plugin"><span class="badge">${icon('bell')}${escape(plugin.name)}</span><p>进程外逻辑插件 · ${plugin.status === 'healthy' ? '运行正常' : plugin.status === 'disabled' ? '已停用' : '启动中'}</p></div>`).join('') || (!state.plugins.length ? '尚未加载插件' : '')}</section>`)
   if (action === 'new') return editor()
   if (action === 'open') return details(row)
   if (action === 'edit') return editor(row)
@@ -211,6 +271,21 @@ async function submit(form) {
       search = filter = ''
     }
   }
+  if (form.id === 'reminder') {
+    const remindersState = form.dataset.id ? await api('reminders') : null
+    const row = remindersState?.reminders.find(item => item.id === Number(form.dataset.id))
+    const body = {
+      title: data.title, note: data.note, at: data.at, timezone: data.timezone,
+      recurrence: data.recurrence,
+      weekdays: [...form.querySelectorAll('input[name=weekdays]:checked')].map(input => Number(input.value)),
+      endsOn: data.endsAt ? data.endsAt.slice(0, 10) : undefined,
+      record: data.record || undefined, version: row?.version
+    }
+    await api(row ? `reminders/${row.id}` : 'reminders', row ? 'PUT' : 'POST', body)
+    await reminders()
+    notify('提醒已保存')
+    return
+  }
   await refresh()
   if (form.id === 'member') members()
   if (form.id === 'record') notify('记录已保存')
@@ -245,6 +320,11 @@ document.addEventListener('change', event => {
     renderRecords()
   }
   if (event.target.name === 'plugin') select('#fields').innerHTML = fieldsFor(pluginFor(event.target.value))
+  if (event.target.name === 'recurrence') {
+    const weekly = event.target.value === 'weekly'
+    select('.weekdays').disabled = !weekly
+    selectAll('.weekdays input').forEach(input => { input.disabled = !weekly })
+  }
 })
 document.addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'k' && !modal.open && state?.user) {

@@ -91,6 +91,17 @@ form input,form textarea,form select { display:block; width:100%; margin-top:6px
 textarea { resize:vertical }
 .pair label { flex:1; min-width:0 }
 .actions { justify-content:flex-end; margin-top:18px }
+.reminder-row,.notification-row { display:flex; align-items:center; gap:12px; padding:14px 0; border-bottom:1px solid var(--line) }
+.reminder-row>div,.notification-row>div { min-width:0; flex:1 }
+.reminder-row strong,.notification-row strong { display:block }
+.reminder-row small,.notification-row small { margin-top:3px }
+.reminder-row p,.notification-row p { color:var(--muted); margin:4px 0 0; overflow-wrap:anywhere }
+.reminder-status { color:var(--muted); white-space:nowrap }
+.notification-row.unread { background:#f3f7ff; margin-inline:-12px; padding-inline:12px; border-radius:8px }
+.weekdays { border:1px solid var(--line); border-radius:8px; display:flex; gap:10px; margin:0 0 15px; padding:10px; flex-wrap:wrap }
+.weekdays legend { color:var(--muted); font-size:12px; padding:0 5px }
+.weekdays label { display:flex; gap:5px; align-items:center; margin:0; font-weight:400 }
+.weekdays input { width:auto; margin:0 }
 .danger { color:#c63849; margin-right:auto }
 .login { margin:0; min-height:100dvh; display:grid; place-items:center; background:#eaf2ff url(/landscape.svg) center bottom/cover }
 .login form { width:min(410px,94vw); padding:22px 34px 36px }
