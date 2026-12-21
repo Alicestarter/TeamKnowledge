@@ -20,4 +20,45 @@ export function seed(store, plugins) {
     store.run('UPDATE records SET updated=updated-? WHERE id=?', index * 86400000, id)
     if (index === 0 || index === 4) store.run('INSERT INTO favorites VALUES(1,?)', id)
   }
+  if (plugins.has('document')) {
+    const date = new Date().toISOString().slice(0, 10)
+    const notes = [
+      '## 文档编写与协作指南',
+      '',
+      '欢迎使用 **文档管理** 插件，正文支持标准 `Markdown` 语法与附件管理：',
+      '',
+      '- [x] 支持标题、列表、引用、表格与代码块',
+      '- [x] 支持上传图片、PDF、Markdown、文本与 Office 附件',
+      '- [ ] 欢迎编辑本篇文档体验「分屏实时预览」',
+      '',
+      '> 提示：上传图片附件后，在编辑模式点击「插入正文」即可直接引用。',
+      '',
+      '| 能力 | 说明 | 限制 |',
+      '| --- | --- | ---: |',
+      '| 正文排版 | Markdown 实时预览 | 30,000 字符 |',
+      '| 附件存储 | 支持常见文档与预览 | 单文件 ≤ 20 MB |',
+      '',
+      '```bash',
+      'npm test',
+      'npm run demo',
+      '```'
+    ].join('\n')
+    const docId = store.change({ id: 1, role: 'admin' }, plugins.get('document'), {
+      plugin: 'document',
+      date,
+      title: '团队知识库文档规范与使用手册',
+      tags: ['文档', '指南', 'Markdown'],
+      access: 'edit',
+      fields: { summary: '介绍文档管理插件的 Markdown 排版、附件上传与在线预览规范。', notes }
+    })
+    store.addAttachment(
+      { id: 1, role: 'admin' }, plugins, docId, '快速上手清单.md',
+      Buffer.from('# 快速上手清单\n\n1. 点击「新建记录」并选择 **文档管理**\n2. 使用工具栏快速排版，切换到「分屏」实时预览\n3. 拖拽上传图片、PDF 或文档附件\n', 'utf8')
+    )
+    store.addAttachment(
+      { id: 1, role: 'admin' }, plugins, docId, '接口速查.txt',
+      Buffer.from('POST /api/records/:id/attachments  上传附件\nGET  /api/attachments/:id?preview=1 在线预览\nGET  /api/attachments/:id           下载附件\nDELETE /api/attachments/:id         删除附件\n', 'utf8')
+    )
+    store.run('INSERT OR IGNORE INTO favorites VALUES(1,?)', docId)
+  }
 }
