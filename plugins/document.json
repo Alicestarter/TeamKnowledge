@@ -1,0 +1,10 @@
+{
+  "id": "document",
+  "name": "文档管理",
+  "icon": "file",
+  "attachments": true,
+  "fields": [
+    { "key": "summary", "label": "内容摘要" },
+    { "key": "notes", "label": "文档正文", "multiline": true, "required": true, "format": "markdown" }
+  ]
+}
