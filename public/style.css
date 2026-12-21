@@ -171,6 +171,15 @@ textarea { resize:vertical }
 .preview-pdf { width:100%; height:min(72vh,680px); border:1px solid var(--line); border-radius:10px; background:#f5f7fb }
 .preview-text { margin:0; padding:16px; background:#f7f9fd; border:1px solid var(--line); border-radius:10px; max-height:70vh; overflow:auto; white-space:pre-wrap; word-break:break-word; font-family:ui-monospace,"SFMono-Regular","Cascadia Mono","Consolas",monospace; font-size:13px; line-height:1.65 }
 .preview-doc { padding:16px 20px; background:#fcfdff; border:1px solid var(--line); border-radius:10px; max-height:70vh; overflow:auto }
+.prio { display:inline-flex; align-items:center; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; color:#fff; line-height:1.5 }
+.prio.p0 { background:#e5484d }
+.prio.p1 { background:#f76b15 }
+.prio.p2 { background:#30a46c }
+.prio.p3 { background:#3e63dd }
+.tags span.prio { color:#fff }
+.overdue-chip { color:#e5484d; background:#fdeaea }
+.tags span.overdue-chip { color:#e5484d; background:#fdeaea }
+.notes.overdue { color:#e5484d; font-weight:600 }
 .login { margin:0; min-height:100dvh; display:grid; place-items:center; background:#eaf2ff url(/landscape.svg) center bottom/cover }
 .login form { width:min(410px,94vw); padding:22px 34px 36px }
 .login h2 { margin:12px 0 24px }

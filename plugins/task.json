@@ -1,0 +1,19 @@
+{
+  "id": "task",
+  "name": "任务需求",
+  "icon": "file",
+  "fields": [
+    { "key": "notes", "label": "需求描述", "type": "textarea", "required": true },
+    { "key": "type", "label": "任务类型", "type": "select", "options": ["需求", "缺陷", "优化", "调研"], "required": true },
+    { "key": "priority", "label": "优先级", "type": "select", "options": ["高", "中", "低"], "required": true, "role": "priority" },
+    { "key": "status", "label": "状态", "type": "select", "options": ["待办", "进行中", "待验收", "已完成"] },
+    { "key": "assignee", "label": "负责人", "type": "select", "source": "members" },
+    { "key": "start", "label": "开始日期", "type": "date" },
+    { "key": "due", "label": "截止日期", "type": "date", "role": "due" },
+    { "key": "hours", "label": "预计工时", "type": "number", "min": 0, "step": 0.5 },
+
+    { "key": "blocked", "label": "是否阻塞", "type": "checkbox" },
+    { "key": "blocked_reason", "label": "阻塞原因", "type": "textarea", "showWhen": { "key": "blocked", "equals": true } },
+    { "key": "acceptance", "label": "验收标准", "type": "textarea" }
+  ]
+}

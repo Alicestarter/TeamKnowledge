@@ -75,6 +75,39 @@ export function text(value, max, required = true) {
   return value.trim()
 }
 
+function fieldValue(field, raw, members) {
+  const required = !!field.required
+  if (field.type === 'checkbox') return raw === true || raw === 'on' || raw === 'true'
+  if (field.type === 'number') {
+    if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      check(!required, `必填字段「${field.label}」不能为空`)
+      return null
+    }
+    const value = typeof raw === 'number' ? raw : Number(String(raw).trim())
+    check(Number.isFinite(value), `字段「${field.label}」需要数字`)
+    if (field.min !== undefined) check(value >= field.min, `字段「${field.label}」不能小于 ${field.min}`)
+    if (field.max !== undefined) check(value <= field.max, `字段「${field.label}」不能大于 ${field.max}`)
+    return value
+  }
+  if (field.type === 'text' || field.type === 'textarea') {
+    return text(raw ?? '', field.type === 'textarea' ? 30000 : 200, required)
+  }
+  const value = text(raw ?? '', field.type === 'date' ? 10 : 40, required)
+  if (!value) return ''
+  if (field.type === 'date') {
+    check(/^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value))
+      && new Date(value).toISOString().startsWith(value), '日期无效')
+  } else if (field.source === 'members') {
+    check(members && members.has(value), `字段「${field.label}」需选择有效成员`)
+  } else {
+    check(field.options.includes(value), `字段「${field.label}」选项无效`)
+  }
+  return value
+}
+
+export const fieldTypes = ['text', 'textarea', 'number', 'date', 'select', 'checkbox']
+export const fieldRoles = { due: 'date', priority: 'select', status: 'select' }
+
 export function loadPlugins(directory) {
   const plugins = new Map()
   const validKey = key => typeof key === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(key)
@@ -93,6 +126,44 @@ export function loadPlugins(directory) {
       for (const flag of ['required', 'multiline']) check([undefined, true, false].includes(field[flag]))
       check([undefined, 'text', 'markdown'].includes(field.format), `字段格式无效 ${file}`)
       check(field.format !== 'markdown' || field.multiline === true, `Markdown 字段必须开启 multiline ${file}`)
+      check(field.type === undefined || fieldTypes.includes(field.type), `字段类型无效 ${file}`)
+      field.type = field.type || (field.multiline ? 'textarea' : 'text')
+      check(field.source === undefined || (field.source === 'members' && field.type === 'select'),
+        `字段来源无效 ${file}`)
+      check(field.role === undefined || Object.hasOwn(fieldRoles, field.role), `字段角色无效 ${file}`)
+      if (field.role !== undefined) check(field.type === fieldRoles[field.role], `字段角色与类型不匹配 ${file}`)
+      if (field.type === 'select') {
+        if (field.source === 'members') {
+          check(field.options === undefined, `来源字段不得配置选项 ${file}`)
+        } else {
+          check(Array.isArray(field.options) && field.options.length > 0 && field.options.length <= 20,
+            `下拉字段需 1–20 个选项 ${file}`)
+          field.options = field.options.map(option => text(option, 40))
+          check(new Set(field.options).size === field.options.length, `下拉选项重复 ${file}`)
+        }
+      } else {
+        check(field.options === undefined, `仅下拉字段可配置选项 ${file}`)
+      }
+      if (field.type === 'number') {
+        for (const bound of ['min', 'max']) {
+          if (field[bound] !== undefined) check(Number.isFinite(field[bound]), `数值范围无效 ${file}`)
+        }
+        if (field.min !== undefined && field.max !== undefined) check(field.min <= field.max, `数值范围无效 ${file}`)
+        if (field.step !== undefined) check(Number.isFinite(field.step) && field.step > 0, `步长无效 ${file}`)
+      } else {
+        check(['min', 'max', 'step'].every(key => field[key] === undefined), `仅数字字段可配置范围 ${file}`)
+      }
+    }
+    for (const field of plugin.fields) {
+      if (field.showWhen === undefined) continue
+      check(field.showWhen && typeof field.showWhen === 'object' && !Array.isArray(field.showWhen),
+        `联动配置无效 ${file}`)
+      const reference = field.showWhen.key
+      check(typeof reference === 'string' && keys.has(reference) && reference !== field.key,
+        `联动字段无效 ${file}`)
+      check(field.showWhen.equals === undefined
+        || ['string', 'number', 'boolean'].includes(typeof field.showWhen.equals), `联动值无效 ${file}`)
+      if (field.showWhen.equals === undefined) field.showWhen.equals = true
     }
     plugins.set(plugin.id, plugin)
   }
@@ -238,9 +309,11 @@ export function openStore(filename, { uploadsDir } = {}) {
     check(Array.isArray(body.tags) && body.tags.length <= 8, '最多添加 8 个标签')
     const tags = [...new Set(body.tags.map(tag => text(tag, 24)))]
     check(body.fields && typeof body.fields === 'object' && !Array.isArray(body.fields))
-    const fields = Object.fromEntries(plugin.fields.map(field => [
-      field.key, text(body.fields[field.key] ?? '', field.multiline ? 30000 : 200, !!field.required)
-    ]))
+    const members = new Set(all("SELECT name FROM users WHERE role!='disabled'").map(member => member.name))
+    const fields = Object.fromEntries(plugin.fields.map(field => [field.key,
+      field.showWhen && body.fields[field.showWhen.key] !== (field.showWhen.equals ?? true)
+        ? (field.type === 'checkbox' ? false : field.type === 'number' ? null : '')
+        : fieldValue(field, body.fields[field.key], members)]))
     check(Object.keys(body.fields).every(key => Object.hasOwn(fields, key)))
     const values = [title, date, JSON.stringify(tags), JSON.stringify({
       ...(current ? JSON.parse(current.fields) : {}), ...fields

@@ -7,10 +7,8 @@ import { join } from 'node:path'
 import { createApp } from '../server.js'
 import { loadPlugins } from '../store.js'
 
-function temporary(context) {
-  const directory = mkdtempSync(join(tmpdir(), 'knowledge-'))
-  context.after(() => rmSync(directory, { recursive: true, force: true }))
-  return directory
+function temporary() {
+  return mkdtempSync(join(tmpdir(), 'knowledge-'))
 }
 
 async function start(context, settings = {}) {
@@ -85,7 +83,8 @@ test('团队权限、收藏、协作冲突与停用', async context => {
 })
 
 test('拒绝无效输入，会议记录跨重启保存', async context => {
-  const filename = join(temporary(context), 'team.db')
+  const directory = temporary()
+  const filename = join(directory, 'team.db')
   const { admin, stop } = await start(context, { filename })
   for (const patch of [{ date: '2026-02-30' }, { plugin: 'missing' }, { fields: {} },
     { fields: { notes: 'ok', extra: 'x' } }, { title: ' ' }, { tags: [''] }, { access: 'public' }]) {
@@ -99,10 +98,11 @@ test('拒绝无效输入，会议记录跨重启保存', async context => {
   assert.equal((await next.admin()).setup, false)
   await next.admin('login', 'POST', { name: '管理', password })
   assert.equal((await next.admin()).records[0].fields.actions, '复盘')
+  context.after(() => rmSync(directory, { recursive: true, force: true }))
 })
 
 test('动态加载新插件，拒绝重复 ID，卸载后保留记录', async context => {
-  const directory = temporary(context)
+  const directory = temporary()
   const filename = join(directory, 'team.db')
   const plugin = JSON.stringify({ id: 'idea', name: '想法', fields: [{ key: 'idea', label: '内容', required: true }] })
   writeFileSync(join(directory, 'idea.json'), plugin)
@@ -114,4 +114,60 @@ test('动态加载新插件，拒绝重复 ID，卸载后保留记录', async co
   const next = await start(context, { filename })
   await next.admin('login', 'POST', { name: '管理', password })
   assert.equal((await next.admin()).records[0].fields.idea, '新点子')
+  context.after(() => rmSync(directory, { recursive: true, force: true }))
+})
+
+test('字段类型校验与任务插件往返', async context => {
+  const { admin } = await start(context)
+  const base = {
+    title: '任务A', date: '2026-12-14', tags: ['研发'], access: 'private', plugin: 'task',
+    fields: { notes: '实现导出', type: '需求', priority: '高', status: '待办', hours: 3.5, due: '2026-12-31', blocked: true }
+  }
+  const { id } = await admin('records', 'POST', base)
+  const row = (await admin()).records.find(item => item.id === id)
+  assert.equal(row.fields.hours, 3.5)
+  assert.equal(row.fields.blocked, true)
+  assert.equal(row.fields.priority, '高')
+  const numeric = await admin('records', 'POST', { ...base, fields: { ...base.fields, hours: '2' } })
+  assert.equal((await admin()).records.find(item => item.id === numeric.id).fields.hours, 2)
+  const empty = await admin('records', 'POST', { ...base, fields: { ...base.fields, hours: '' } })
+  assert.equal((await admin()).records.find(item => item.id === empty.id).fields.hours, null)
+  const blank = await admin('records', 'POST', { ...base, fields: { ...base.fields, hours: '  ' } })
+  assert.equal((await admin()).records.find(item => item.id === blank.id).fields.hours, null)
+  const done = await admin('records', 'POST', { ...base, fields: { ...base.fields, assignee: '管理' } })
+  const doneRow = (await admin()).records.find(item => item.id === done.id)
+  assert.equal(doneRow.fields.assignee, '管理')
+  for (const patch of [{ hours: 'abc' }, { priority: '超高' }, { due: '2026-02-30' }, { priority: '' },
+    { type: '' }, { unknown: 'x' }, { hours: -1 }, { assignee: '外部人员' }]) {
+    await admin('records', 'POST', { ...base, fields: { ...base.fields, ...patch } }, 400)
+  }
+})
+
+test('拒绝非法的字段类型声明', context => {
+  const directory = mkdtempSync(join(tmpdir(), 'knowledge-fields-'))
+  context.after(() => { try { rmSync(directory, { recursive: true, force: true }) } catch { /* 文件占用时忽略 */ } })
+  const write = (fields) => writeFileSync(join(directory, 'demo.json'),
+    JSON.stringify({ id: 'demo', name: '演示', fields }))
+  write([{ key: 'a', label: 'A', type: 'email' }])
+  assert.throws(() => loadPlugins(directory), /类型/)
+  write([{ key: 'a', label: 'A', type: 'select' }])
+  assert.throws(() => loadPlugins(directory), /选项/)
+  write([{ key: 'a', label: 'A', type: 'select', options: ['x', 'x'] }])
+  assert.throws(() => loadPlugins(directory), /重复/)
+  write([{ key: 'a', label: 'A', type: 'text', options: ['x'] }])
+  assert.throws(() => loadPlugins(directory), /选项/)
+  write([{ key: 'a', label: 'A', type: 'number', min: 5, max: 1 }])
+  assert.throws(() => loadPlugins(directory), /范围/)
+  write([{ key: 'a', label: 'A', type: 'text', min: 0 }])
+  assert.throws(() => loadPlugins(directory), /范围/)
+  write([{ key: 'a', label: 'A', type: 'select', source: 'members', options: ['x'] }])
+  assert.throws(() => loadPlugins(directory), /选项/)
+  write([{ key: 'a', label: 'A', type: 'select', source: 'bad' }])
+  assert.throws(() => loadPlugins(directory), /来源/)
+  write([{ key: 'a', label: 'A', type: 'number', role: 'due' }])
+  assert.throws(() => loadPlugins(directory), /角色/)
+  write([{ key: 'a', label: 'A', type: 'text', showWhen: { key: 'missing' } }])
+  assert.throws(() => loadPlugins(directory), /联动/)
+  write([{ key: 'a', label: 'A', type: 'text', showWhen: { key: 'a' } }])
+  assert.throws(() => loadPlugins(directory), /联动/)
 })
