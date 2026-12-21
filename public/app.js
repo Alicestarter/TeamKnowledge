@@ -29,6 +29,34 @@ const button = (action, symbol, label, className = '') =>
 const avatar = (name, id) => `<span class="avatar color${id % 4}">${escape([...name][0])}</span>`
 const pluginFor = id => state.plugins.find(item => item.id === id)
 const badge = plugin => `<span class="badge ${plugin?.icon === 'users' ? 'purple' : ''}">${icon(plugin?.icon)}${escape(plugin?.name || '插件未加载')}</span>`
+const roleField = (plugin, role) => plugin?.fields?.find(field => field.role === role)
+const roleValue = (plugin, fields, role) => { const field = roleField(plugin, role); return field ? fields[field.key] : undefined }
+const priorityClass = (plugin, value) => {
+  const field = roleField(plugin, 'priority')
+  const index = field?.options ? field.options.indexOf(value) : -1
+  return `p${(index < 0 ? 0 : index) % 4}`
+}
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+const isOverdue = (plugin, fields) => {
+  const value = roleValue(plugin, fields, 'due')
+  return Boolean(value) && value < today()
+}
+function syncConditional(form) {
+  if (!form) return
+  form.querySelectorAll('[data-show-when-key]').forEach(node => {
+    const dependency = form.elements[`field-${node.dataset.showWhenKey}`]
+    if (!dependency) return
+    const current = dependency.type === 'checkbox' ? String(dependency.checked) : dependency.value
+    node.hidden = current !== node.dataset.showWhenEquals
+  })
+}
+function isHiddenField(field, form) {
+  if (!field.showWhen) return false
+  const dependency = form.elements[`field-${field.showWhen.key}`]
+  if (!dependency) return false
+  const current = dependency.type === 'checkbox' ? String(dependency.checked) : dependency.value
+  return current !== String(field.showWhen.equals ?? true)
+}
 let state
 let scope = 'home'
 let filter = ''
@@ -99,19 +127,23 @@ function scoped() {
 
 function renderRecords() {
   const records = scoped().filter(row => (!filter || row.plugin === filter) &&
-    [row.title, row.author, ...row.tags, ...Object.values(row.fields)].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
+    [row.title, row.author, ...row.tags, ...Object.values(row.fields).filter(value =>
+      value !== null && value !== false && value !== '').map(String)].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
   if (sort === 'date') records.sort((left, right) => right.date.localeCompare(left.date))
   if (sort === 'title') records.sort((left, right) => left.title.localeCompare(right.title, 'zh-CN'))
   const container = select('#records')
   container.className = list ? 'list' : ''
   container.innerHTML = records.map(row => {
-    const summary = row.fields.notes || Object.values(row.fields).find(Boolean)
-    return `<article data-id="${row.id}"><div class="top">${badge(pluginFor(row.plugin))}
+    const summary = row.fields.notes || Object.values(row.fields).find(value => typeof value === 'string' && value)
+    const plugin = pluginFor(row.plugin)
+    const priority = roleValue(plugin, row.fields, 'priority')
+    const overdue = isOverdue(plugin, row.fields)
+    return `<article data-id="${row.id}"><div class="top">${badge(plugin)}
       ${row.access === 'private' ? icon('lock') : ''}
       ${button('favorite', 'star', row.favorite ? '取消收藏' : '收藏', row.favorite ? 'gold' : '')}</div>
       <h3><button data-action="open">${escape(row.title)}</button></h3>
       <p>${escape(summary?.slice(0, 160))}</p>
-      <div class="tags">${row.tags.map(tag => `<span>${escape(tag)}</span>`).join('')}</div>
+      <div class="tags">${priority ? `<span class="prio ${priorityClass(plugin, priority)}">${escape(priority)}</span>` : ''}${overdue ? '<span class="overdue-chip">已超期</span>' : ''}${row.tags.map(tag => `<span>${escape(tag)}</span>`).join('')}</div>
       <footer>${avatar(row.author, row.owner)}<span>${escape(row.author)}</span><time>${row.date}</time></footer></article>`
   }).join('') || `<div class="empty">${icon('book')} ${search ? '没有匹配的记录，请更换关键词' : scope === 'star' ? '点击记录上的星标即可收藏' : '暂无记录'}</div>`
 }
@@ -126,7 +158,15 @@ function details(row) {
   const plugin = pluginFor(row.plugin)
   const fields = plugin?.fields || Object.keys(row.fields).map(key => ({ key, label: key }))
   show(row.title, `<section data-id="${row.id}">${badge(plugin)}<p>${escape(row.author)} · ${row.date} · ${access[row.access]}</p>
-    ${fields.map(field => row.fields[field.key] ? `<h4>${escape(field.label)}</h4><div class="notes">${escape(row.fields[field.key])}</div>` : '').join('')}
+    ${fields.map(field => {
+      const value = row.fields[field.key]
+      if (field.type === 'checkbox') return `<h4>${escape(field.label)}</h4><div class="notes">${value ? '是' : '否'}</div>`
+      if (value === null || value === undefined || value === '') return ''
+
+      if (field.role === 'priority') return `<h4>${escape(field.label)}</h4><div><span class="prio ${priorityClass(plugin, value)}">${escape(value)}</span></div>`
+      if (field.role === 'due' && value < today()) return `<h4>${escape(field.label)}</h4><div class="notes overdue">${escape(value)}（已超期）</div>`
+      return `<h4>${escape(field.label)}</h4><div class="notes">${escape(value)}</div>`
+    }).join('')}
     <p>${row.tags.map(escape).join(' · ')}</p>
     <div class="actions">${row.editable && row.owner === state.user.id ? '<button class="danger" data-action="delete">删除</button>' : ''}
     ${row.editable && plugin ? `<button class="primary" data-action="edit">${icon('pen')}编辑记录</button>` : ''}</div></section>`)
@@ -134,11 +174,33 @@ function details(row) {
 
 function fieldsFor(plugin, row) {
   return plugin.fields.map(field => {
-    const attrs = `name="field-${field.key}" ${field.required ? 'required' : ''}`
-    const value = escape(row?.fields[field.key])
-    return `<label>${escape(field.label)}${field.required ? ' *' : ''}${field.multiline
-      ? `<textarea ${attrs} maxlength="30000" rows="${field.required ? 5 : 2}">${value}</textarea>`
-      : `<input ${attrs} value="${value}" maxlength="200">`}</label>`
+    const name = `field-${field.key}`
+    const attrs = `name="${name}" ${field.required ? 'required' : ''}`
+    const label = `${escape(field.label)}${field.required ? ' *' : ''}`
+    const value = row?.fields[field.key]
+    let html
+    if (field.type === 'textarea') {
+      html = `<label>${label}<textarea ${attrs} maxlength="30000" rows="${field.required ? 5 : 2}">${escape(value)}</textarea></label>`
+    } else if (field.type === 'checkbox') {
+      html = `<label class="check"><input type="checkbox" name="${name}" ${value ? 'checked' : ''}>${escape(field.label)}</label>`
+    } else if (field.type === 'select') {
+      const list = field.source === 'members'
+        ? state.members.filter(member => member.role !== 'disabled').map(member => member.name)
+        : field.options || []
+      if (field.source === 'members' && value && !list.includes(value)) list.unshift(value)
+      const entries = Object.fromEntries(list.map(option => [option, option]))
+      html = `<label>${label}<select ${attrs}>${field.required ? '' : '<option value="">（未选择）</option>'}${options(entries, value)}</select></label>`
+    } else if (field.type === 'number' || field.type === 'date') {
+      const bounds = field.type === 'number'
+        ? `${field.step !== undefined ? ` step="${escape(field.step)}"` : ''}${field.min !== undefined ? ` min="${escape(field.min)}"` : ''}${field.max !== undefined ? ` max="${escape(field.max)}"` : ''}`
+        : ''
+      html = `<label>${label}<input type="${field.type}"${bounds} ${attrs} value="${escape(value ?? '')}"></label>`
+    } else {
+      html = `<label>${label}<input ${attrs} value="${escape(value ?? '')}" maxlength="200"></label>`
+    }
+    if (!field.showWhen) return html
+    const equals = String(field.showWhen.equals ?? true)
+    return `<div class="conditional" data-show-when-key="${escape(field.showWhen.key)}" data-show-when-equals="${escape(equals)}">${html}</div>`
   }).join('')
 }
 
@@ -154,6 +216,7 @@ function editor(row) {
     <label>标签<input name="tags" placeholder="用逗号分隔，最多 8 个" value="${escape(row?.tags.join(', '))}"></label>
     <label>共享范围<select name="access" ${row && row.owner !== state.user.id ? 'disabled' : ''}>${options(access, row?.access || 'private')}</select></label>
     <div class="actions"><button class="primary">保存记录</button></div></form>`)
+  syncConditional(select('#record'))
 }
 
 function members() {
@@ -204,7 +267,11 @@ async function submit(form) {
     await api(row ? `records/${row.id}` : 'records', row ? 'PUT' : 'POST', {
       title: data.title, date: data.date, version: row?.version, access: form.elements.access.value,
       plugin: plugin.id, tags: data.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean),
-      fields: Object.fromEntries(plugin.fields.map(field => [field.key, data[`field-${field.key}`]]))
+      fields: Object.fromEntries(plugin.fields.map(field => {
+        const hidden = isHiddenField(field, form)
+        if (field.type === 'checkbox') return [field.key, hidden ? false : form.elements[`field-${field.key}`].checked]
+        return [field.key, hidden ? '' : data[`field-${field.key}`]]
+      }))
     })
     if (!row) {
       scope = 'home'
@@ -244,7 +311,11 @@ document.addEventListener('change', event => {
     sort = event.target.value
     renderRecords()
   }
-  if (event.target.name === 'plugin') select('#fields').innerHTML = fieldsFor(pluginFor(event.target.value))
+  if (event.target.name === 'plugin') {
+    select('#fields').innerHTML = fieldsFor(pluginFor(event.target.value))
+    syncConditional(select('#record'))
+  }
+  if (event.target.form && event.target.form.id === 'record') syncConditional(event.target.form)
 })
 document.addEventListener('keydown', event => {
   if ((event.ctrlKey || event.metaKey) && event.key === 'k' && !modal.open && state?.user) {
