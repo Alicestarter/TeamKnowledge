@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { check, loadPlugins, MAX_ATTACHMENT_BYTES, openStore, token } from './store.js'
 import { seed } from './demo.js'
+import { createReminderPlugin } from './reminder-plugin.js'
 
 const assets = new Map(Object.entries({
   '/': 'text/html', '/app.js': 'text/javascript', '/markdown.js': 'text/javascript', '/style.css': 'text/css',
@@ -62,8 +63,19 @@ function disposition(kind, filename) {
 export function createApp({ filename = ':memory:', demo = false, secure = false, setupKey = token(),
   uploadsDir, directory = fileURLToPath(new URL('./plugins/', import.meta.url)) } = {}) {
   const plugins = loadPlugins(directory)
-  const store = openStore(demo ? ':memory:' : filename, { uploadsDir })
+  const reminderService = createReminderPlugin(true)
+  const store = openStore(demo ? ':memory:' : filename, { uploadsDir, reminderService })
   if (demo) seed(store, plugins)
+  let processing = false
+  const processDue = async () => {
+    if (processing) return
+    processing = true
+    try { await store.processDue() } catch (error) { console.error('提醒调度失败', error) }
+    finally { processing = false }
+  }
+  processDue()
+  const scheduler = setInterval(processDue, 15000)
+  scheduler.unref?.()
   const empty = () => !store.get('SELECT id FROM users LIMIT 1')
   const attempts = new Map()
 
@@ -121,7 +133,8 @@ export function createApp({ filename = ':memory:', demo = false, secure = false,
     if (action === 'GET /api/state') {
       if (!user) return { setup: empty(), demo }
       return { user, demo, plugins: [...plugins.values()], records: store.list(user),
-        members: store.all('SELECT id,name,role FROM users ORDER BY id') }
+        members: store.all('SELECT id,name,role FROM users ORDER BY id'),
+        logicPlugins: [reminderService.state()] }
     }
     if (action === 'POST /api/logout') {
       store.run('DELETE FROM sessions WHERE token=?', session)
@@ -152,6 +165,33 @@ export function createApp({ filename = ':memory:', demo = false, secure = false,
       return {}
     }
     check(user, '请重新登录', 401)
+    const reminderMatch = path.match(/^\/api\/reminders(?:\/([1-9]\d*))?$/)
+    if (reminderMatch) {
+      const id = reminderMatch[1] ? Number(reminderMatch[1]) : null
+      if (method === 'GET' && !id)
+        return { reminders: store.listReminders(user, new URL(request.url, 'http://localhost').searchParams.get('status')) }
+      if (method === 'POST' && !id) return { id: await store.createReminder(user, body) }
+      check(id && Number.isSafeInteger(id), '提醒 ID 无效')
+      if (method === 'PUT') return { id: await store.updateReminder(user, id, body) }
+      if (method === 'DELETE') return { id: store.cancelReminder(user, id, body.version) }
+    }
+    const notificationMatch = path.match(/^\/api\/notifications(?:\/([1-9]\d*)\/read)?$/)
+    if (notificationMatch) {
+      const id = notificationMatch[1] ? Number(notificationMatch[1]) : null
+      if (method === 'GET' && !id) {
+        const query = new URL(request.url, 'http://localhost').searchParams
+        const notifications = store.listNotifications(user, query.get('unread') === '1')
+        return { notifications, unread: store.listNotifications(user, true).length }
+      }
+      if (method === 'PUT' && id) {
+        store.markNotification(user, id)
+        return { id }
+      }
+    }
+    if (action === 'POST /api/notifications/read-all') {
+      store.markNotification(user, null, true)
+      return {}
+    }
     if (action === 'POST /api/members') {
       check(user.role === 'admin', '仅管理员可添加成员', 403)
       return { id: await store.addUser(body) }
@@ -208,8 +248,8 @@ export function createApp({ filename = ':memory:', demo = false, secure = false,
       response.end(JSON.stringify({ error: error.status ? error.message : '服务器内部错误' }))
     }
   })
-  server.on('close', store.close)
-  return { server, setupKey: empty() ? setupKey : null }
+  server.on('close', async () => { clearInterval(scheduler); await reminderService.close(); store.close() })
+  return { server, setupKey: empty() ? setupKey : null, processDue }
 }
 
 if (import.meta.main) {
