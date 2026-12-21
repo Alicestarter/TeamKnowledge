@@ -79,6 +79,7 @@ article .avatar { width:25px; height:25px; font-size:12px }
 .empty { grid-column:1/-1; text-align:center; padding:70px 0; color:var(--muted) }
 .empty svg { display:block; width:40px; height:40px; margin:0 auto 15px }
 dialog,.login form { border:none; box-shadow:0 18px 60px #1c356421; border-radius:18px; padding:0; width:min(600px,94%); color:inherit; background:white; overflow-wrap:anywhere }
+dialog.wide { width:min(980px,94%) }
 dialog::backdrop { background:#15244465 }
 dialog header { height:auto; padding:16px 24px }
 dialog header button { margin-left:auto }
@@ -95,6 +96,39 @@ textarea { resize:vertical }
 .pair label { flex:1; min-width:0 }
 .actions { justify-content:flex-end; margin-top:18px }
 .reminder-row,.notification-row { display:flex; align-items:center; gap:12px; padding:14px 0; border-bottom:1px solid var(--line) }
+.reminder-toolbar,.reminder-list-head { display:flex; align-items:center; justify-content:space-between; gap:15px }
+.reminder-toolbar { padding-bottom:18px; border-bottom:1px solid var(--line) }
+.reminder-toolbar .actions { margin-top:0 }
+.reminder-toolbar h3,.reminder-list-head h3 { margin:0; font-size:18px }
+.reminder-toolbar p { margin:3px 0 0; color:var(--muted) }
+.reminder-list-head { margin-top:28px; padding:0 0 8px; border-bottom:1px solid var(--line) }
+.reminder-list-head span { color:var(--muted); font-size:12px }
+.calendar-layout { display:grid; grid-template-columns:minmax(0,1fr) 250px; gap:18px; margin-top:18px }
+.calendar-card,.calendar-detail { border:1px solid var(--line); border-radius:14px; background:#fff; padding:16px }
+.calendar-detail { background:#f8faff; align-self:start; min-height:270px }
+.calendar-head { display:flex; align-items:center; gap:8px; margin-bottom:14px }
+.calendar-head strong { flex:1; text-align:center; font-size:17px }
+.calendar-head button { width:34px; height:34px; font-size:23px; color:#536079 }
+.calendar-head .calendar-today { width:auto; padding:5px 10px; border:1px solid var(--line); font-size:12px; margin-left:4px }
+.calendar-weekdays,.calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:5px }
+.calendar-weekdays { margin-bottom:5px; color:var(--muted); font-size:12px; text-align:center }
+.calendar-day { min-height:76px; padding:7px 5px; border:1px solid transparent; border-radius:9px; display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; gap:4px; background:transparent; overflow:hidden }
+.calendar-day:hover { background:#eff4ff; color:var(--blue) }
+.calendar-day.outside { color:#b3bdca }
+.calendar-day.today b { width:25px; height:25px; display:grid; place-items:center; border-radius:50%; background:#eaf2ff; color:var(--blue) }
+.calendar-day.selected { border-color:#8fb0ff; background:#f1f5ff; color:#2454c8 }
+.calendar-day small { font-size:10px; color:var(--muted); white-space:nowrap }
+.calendar-event-chip { width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:2px 5px; border-left:3px solid #4e91e8; border-radius:4px; background:#edf4ff; color:#3568b9; text-align:left; font-size:11px; line-height:1.45 }
+.calendar-day.outside .calendar-event-chip { opacity:.55 }
+.calendar-more { padding-left:3px }
+.event-dot { width:5px; height:5px; display:inline-block; border-radius:50%; background:var(--blue) }
+.calendar-detail h3 { margin:5px 0 18px; font-size:18px }
+.calendar-empty { color:var(--muted); margin:20px 0 28px }
+.calendar-event { display:flex; align-items:center; gap:8px; padding:9px 0; border-bottom:1px solid var(--line) }
+.calendar-event>div { min-width:0; flex:1 }
+.calendar-event strong,.calendar-event small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.calendar-event small { color:var(--muted); margin-top:2px }
+.calendar-add { width:100%; margin-top:18px }
 .reminder-row>div,.notification-row>div { min-width:0; flex:1 }
 .reminder-row strong,.notification-row strong { display:block }
 .reminder-row small,.notification-row small { margin-top:3px }
@@ -145,4 +179,12 @@ textarea { resize:vertical }
   .list h3 { margin:10px 0 }
   .list footer { max-width:none }
   dialog section,form { padding:16px }
+  dialog.wide { width:96% }
+  .calendar-layout { grid-template-columns:1fr; gap:12px }
+  .calendar-detail { order:-1; min-height:0 }
+  .calendar-day { min-height:60px; padding:5px 3px; font-size:12px }
+  .calendar-event-chip { padding:1px 3px; border-left-width:2px; font-size:9px }
+  .calendar-day .calendar-more { display:none }
+  .calendar-head strong { font-size:15px }
+  .reminder-toolbar { align-items:flex-start; flex-direction:column }
 }
