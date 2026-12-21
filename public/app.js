@@ -37,6 +37,9 @@ let search = ''
 let sort = 'updated'
 let list = false
 let timer
+let notificationTimer
+let notificationPoll
+let unreadCount = 0
 
 function notify(message) {
   clearTimeout(timer)
@@ -44,6 +47,34 @@ function notify(message) {
   toast.textContent = message
   toast.showPopover()
   timer = setTimeout(() => { toast.hidePopover(); toast.textContent = '' }, 3500)
+}
+
+function updateNotificationBadge(value) {
+  unreadCount = Math.max(0, Number(value) || 0)
+  const badge = select('.notification-badge')
+  if (!badge) return
+  badge.textContent = unreadCount > 99 ? '99+' : unreadCount
+  badge.hidden = unreadCount === 0
+}
+
+function showNotificationAlert(item) {
+  const alert = select('#notification-alert')
+  if (!alert || !item) return
+  clearTimeout(notificationTimer)
+  alert.innerHTML = `<strong>${escape(item.title)}</strong><p>${escape(item.body || '有一条新的站内通知')}</p><button type="button" data-action="notifications">查看通知</button>`
+  alert.showPopover()
+  notificationTimer = setTimeout(() => { alert.hidePopover(); alert.replaceChildren() }, 7000)
+}
+
+async function pollNotifications() {
+  clearTimeout(notificationPoll)
+  if (!state?.user) return
+  try {
+    const result = await api('notifications?unread=1')
+    if (result.unread > unreadCount && result.notifications[0]) showNotificationAlert(result.notifications[0])
+    updateNotificationBadge(result.unread)
+  } catch { /* 页面请求失败时保留当前界面，下一轮继续检查 */ }
+  notificationPoll = setTimeout(pollNotifications, 15000)
 }
 
 async function api(path, method = 'GET', body) {
@@ -61,6 +92,7 @@ const credentials = `<label>成员名<input name="name" autocomplete="username" 
 
 async function refresh() {
   state = await api('state')
+  clearTimeout(notificationPoll)
   modal.close()
   modal.replaceChildren()
   if (!state.user) {
@@ -73,6 +105,7 @@ async function refresh() {
       ${state.demo ? '<button type="button" data-action="demo">进入临时演示空间</button>' : ''}</form></main>`
     return
   }
+  unreadCount = state.unread || 0
   const { user, members, plugins } = state
   app.innerHTML = `<aside>${brand}<nav>
     ${Object.entries(scopes).map(([key, label]) => `<button data-action="${key}" class="${key === scope ? 'active' : ''}">${icon(key)}${label}</button>`).join('')}
@@ -82,7 +115,7 @@ async function refresh() {
     <button data-action="plugins">${icon('plugin')}插件中心</button>
     </nav><footer>${avatar(user.name, user.id)}<div>${escape(user.name)}<small>${roles[user.role]}</small></div>
     ${button('logout', 'logout', '退出登录')}</footer></aside><div class="shade" data-action="menu"></div>
-    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}${button('notifications', 'bell', '通知')}
+    <main><header>${button('menu', 'menu', '菜单')}<strong>工作空间</strong><span class="slash">/</span>${scopes[scope]}<button type="button" data-action="notifications" class="notification-button" aria-label="通知" title="通知">${icon('bell')}<span class="notification-badge" ${unreadCount ? '' : 'hidden'}>${unreadCount > 99 ? '99+' : unreadCount}</span></button>
     <label class="search">${icon('search')}<input type="search" value="${escape(search)}" placeholder="搜索知识、标签、作者…" aria-label="搜索知识"><kbd>Ctrl K</kbd></label></header>
     <section><div class="hero"><h1>${scopes[scope]}</h1>
     <p>${state.demo ? '临时演示空间 · ' : ''}${members.filter(member => member.role !== 'disabled').length} 位成员 · ${scoped().length} 条记录</p>
@@ -93,6 +126,7 @@ async function refresh() {
     <div class="views">${button('grid', 'home', '卡片视图', list ? '' : 'active')}${button('list', 'list', '列表视图', list ? 'active' : '')}</div></div>
     <div id="records"></div></section></main>`
   renderRecords()
+  notificationPoll = setTimeout(pollNotifications, 15000)
 }
 
 function reminderLabel(row) {
@@ -128,6 +162,7 @@ function reminderEditor(row) {
 
 async function notifications() {
   const result = await api('notifications')
+  updateNotificationBadge(result.unread)
   show('通知', `<section><div class="actions">${result.unread ? '<button data-action="read-all-notifications">全部标为已读</button>' : '<small>没有未读通知</small>'}</div>
     ${result.notifications.map(item => `<div class="notification-row ${item.unread ? 'unread' : ''}" data-notification="${item.id}"><div><strong>${escape(item.title)}</strong><p>${escape(item.body)}</p><small>${new Date(item.created).toLocaleString()}</small></div>${item.unread ? button('mark-notification', 'bell', '标为已读') : ''}</div>`).join('') || '<p>暂无通知</p>'}</section>`)
 }

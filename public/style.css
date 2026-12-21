@@ -34,6 +34,9 @@ header strong,.slash { font-weight:400; color:var(--muted) }
 .search { margin-left:auto; width:min(330px,45%); padding:0 11px; border:1px solid var(--line); background:#f8f9fc; color:#8793a6; border-radius:9px }
 .search input { width:100%; min-width:0; border:0; padding:9px 0; background:transparent; outline:none; color:#334057 }
 .search:focus-within { border-color:var(--blue) }
+.notification-button { position:relative; flex:none; padding:8px }
+.notification-badge { position:absolute; top:-3px; right:-4px; min-width:20px; height:20px; padding:0 5px; border-radius:999px; display:grid; place-items:center; background:#f04444; color:white; font-size:12px; line-height:1; font-weight:700; box-shadow:0 0 0 2px white }
+.notification-badge[hidden] { display:none }
 kbd { font:12px system-ui; background:white; white-space:nowrap; padding:1px 6px; border:1px solid var(--line); border-radius:5px }
 [data-action=menu] { display:none }
 main section { max-width:1440px; margin:auto; padding:30px 3.5% }
@@ -108,6 +111,11 @@ textarea { resize:vertical }
 .login h2 { margin:12px 0 24px }
 .login button { width:100%; margin-top:12px }
 #toast { position:fixed; inset:auto 0 30px; border:0; padding:12px 22px; background:#17253e; color:white; border-radius:9px; margin:auto }
+#notification-alert { position:fixed; top:82px; right:24px; width:min(360px,calc(100vw - 32px)); border:1px solid #d9e2f5; padding:15px 16px; background:white; color:#1c2940; border-radius:12px; box-shadow:0 12px 34px #1c35642b; z-index:10 }
+#notification-alert::backdrop { background:transparent }
+#notification-alert strong { display:block; font-size:15px }
+#notification-alert p { color:var(--muted); margin:5px 0 11px; overflow-wrap:anywhere }
+#notification-alert button { color:var(--blue); padding:3px 0; font-weight:600 }
 @media(max-width:1150px) {
   #records { grid-template-columns:repeat(2,minmax(0,1fr)) }
   :root { --sidebar:208px }
